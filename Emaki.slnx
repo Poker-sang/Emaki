@@ -1,0 +1,4 @@
+<Solution>
+    <Project Path="Emaki/Emaki.csproj" />
+    <Project Path="Emaki.Tests/Emaki.Tests.csproj" />
+</Solution>
