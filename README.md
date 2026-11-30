@@ -1,6 +1,6 @@
 # Emaki · 絵巻
 
-Emaki 是面向 .NET 10 及以上版本的 E-Hentai 公开站客户端。名字取自日语「絵巻」（绘卷）。项目提供强类型的 C# API，并实现 Misaki 的图库、单图和下载客户端接口。
+Emaki 是面向 .NET 11 的 E-Hentai 公开站客户端。名字取自日语「絵巻」（绘卷）。项目提供强类型的 C# API，并实现 Misaki 的图库、单图和下载客户端接口。
 
 ## 读取图库
 
@@ -46,6 +46,8 @@ var firstImage = gallery.Pages[0].ImageUri;
 有登录会话时，可以用 `GetFavoriteAsync(galleryId)` 查询实际收藏状态，或调用 `PostFavoriteAsync(galleryId.ToString(), favorite)` 添加或移除收藏。后者返回站点确认的最终状态。对已收藏图库重复添加会保留原收藏夹和备注。
 
 ## 构建与测试
+
+默认构建为 CoreCLR 和 Native AOT 启用 Runtime Async。面向 Mono 的应用可以从源码构建，并传入 `-p:EnableRuntimeAsync=false` 使用编译器生成的异步状态机。
 
 ```shell
 dotnet build Emaki.slnx -c Release
