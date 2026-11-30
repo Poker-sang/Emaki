@@ -8,11 +8,11 @@ using Misaki;
 
 namespace Emaki;
 
-/// <summary>Metadata returned by the E-Hentai <c>gdata</c> method.</summary>
-public sealed class Gallery : IImageSet, ISerializable
+/// <summary>
+/// Metadata returned by the E-Hentai <c>gdata</c> method.
+/// </summary>
+public sealed class Gallery : IPagedArtwork, ISerializable
 {
-    public Gallery() => Pages = new GalleryPageList(this);
-
     [JsonPropertyName("gid")]
     public required long Gid { get; init; }
 
@@ -70,9 +70,6 @@ public sealed class Gallery : IImageSet, ISerializable
     [JsonIgnore]
     public DateTimeOffset CreateDate => DateTimeOffset.FromUnixTimeSeconds(Posted);
 
-    [JsonIgnore]
-    public IPreloadableList<ISingleImage> Pages { get; }
-
     [field: AllowNull, MaybeNull]
     [JsonIgnore]
     public ILookup<ITagCategory, ITag> Tags => field ??= TagNames
@@ -81,18 +78,18 @@ public sealed class Gallery : IImageSet, ISerializable
 
     [field: AllowNull, MaybeNull]
     [JsonIgnore]
-    public IPreloadableList<IUser> Authors => field ??=
+    public IReadOnlyList<IUser> Authors => field ??=
         [.. Tags[new TagCategory("artist")].Select(tag => GalleryUser.FromArtistTag(tag.Name))];
 
     [field: AllowNull, MaybeNull]
     [JsonIgnore]
-    public IPreloadableList<IUser> Uploaders => field ??=
+    public IReadOnlyList<IUser> Uploaders => field ??=
         Uploader is null or "" or "(Disowned)" ? [] : [GalleryUser.FromUploader(Uploader)];
 
     [field: AllowNull, MaybeNull]
     [JsonIgnore]
-    public IReadOnlyCollection<IImageFrame> Thumbnails => field ??=
-        ThumbnailUri is null ? [] : [new ImageFrame { ImageUri = ThumbnailUri }];
+    public IReadOnlyCollection<FileSource> Thumbnails => field ??=
+        ThumbnailUri is null ? [] : [new FileSource(this, ThumbnailUri)];
 
     string IArtworkInfo.Description => "";
 

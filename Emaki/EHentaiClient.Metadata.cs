@@ -18,7 +18,9 @@ public sealed partial class EHentaiClient
     public async Task<Gallery> GetGalleryAsync(GalleryId id, CancellationToken token = default) =>
         (await GetGalleriesAsync([id], token).ConfigureAwait(false))[0];
 
-    /// <summary>Loads metadata in batches of 25. Preserves input order, including duplicates.</summary>
+    /// <summary>
+    /// Loads metadata in batches of 25. Preserves input order, including duplicates.
+    /// </summary>
     public async Task<IReadOnlyList<Gallery>> GetGalleriesAsync(IReadOnlyList<GalleryId> ids, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(ids);
@@ -61,7 +63,9 @@ public sealed partial class EHentaiClient
         return requested.Select(id => galleries[id]).ToArray();
     }
 
-    /// <summary>Resolves the token required for metadata lookups from a reader page URL.</summary>
+    /// <summary>
+    /// Resolves the token required for metadata lookups from a reader page URL.
+    /// </summary>
     public async Task<GalleryId> ResolveGalleryIdAsync(Uri pageUri, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(pageUri);

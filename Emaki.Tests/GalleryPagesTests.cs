@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Misaki;
 
 namespace Emaki.Tests;
 
@@ -46,11 +48,15 @@ public sealed class GalleryPagesTests
                 "/s/bbbbbbbbbb/42-2" =>
                     """
                     <img id="img" src="//cdn.example.org/page.jpg?x=1&amp;y=2" style="height: 900px; width:600px;">
+                    <div id="i4"><div>Summer &amp; Winter.png :: 600 x 900 :: 79.41 KiB</div></div>
                     <div id="i6"><a href="/fullimg.php?gid=42&amp;page=2">Download original 1200 x 1800 image</a></div>
                     """,
                 _ => throw new AssertFailedException($"Unexpected request to {path}.")
             };
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body)
+            });
         }));
         using var client = new EHentaiClient(http, http);
         var gallery = CreateGallery(2);
@@ -63,18 +69,21 @@ public sealed class GalleryPagesTests
         var page = await client.GetPageAsync(gallery, links.Current);
         Assert.IsFalse(await links.MoveNextAsync());
         Assert.HasCount(3, requests);
-        Assert.AreEqual(1, page.SetIndex);
-        Assert.AreEqual(new Uri("https://cdn.example.org/page.jpg?x=1&y=2"), page.ImageUri);
-        Assert.AreEqual(600, page.Width);
-        Assert.AreEqual(900, page.Height);
-        Assert.IsNotNull(page.OriginalImage);
-        Assert.AreEqual(new Uri("https://e-hentai.org/fullimg.php?gid=42&page=2"), page.OriginalImage.ImageUri);
-        Assert.AreEqual(1200, page.OriginalImage.Width);
-        Assert.AreEqual(1800, page.OriginalImage.Height);
+        var display = Assert.IsInstanceOfType<FileSource>(page.Display);
+        Assert.AreEqual(new Uri("https://cdn.example.org/page.jpg?x=1&y=2"), display.Uri);
+        Assert.AreEqual("page.jpg", display.FileName);
+        Assert.AreEqual(600, display.Width);
+        Assert.AreEqual(900, display.Height);
+        var original = Assert.IsInstanceOfType<FileSource>(page.Original);
+        Assert.AreEqual(new Uri("https://e-hentai.org/fullimg.php?gid=42&page=2"), original.Uri);
+        Assert.AreEqual("Summer & Winter.png", original.FileName);
+        Assert.AreEqual(1200, original.Width);
+        Assert.AreEqual(1800, original.Height);
+        Assert.IsEmpty(page.Previews);
     }
 
     [TestMethod]
-    public async Task FailingPreloadCanRetryAfterTheQuotaIsRestored()
+    public async Task FailingReaderRequestCanRetryAfterTheQuotaIsRestored()
     {
         var limited = true;
         using var http = new HttpClient(new StubHandler((request, _) =>
@@ -83,21 +92,23 @@ public sealed class GalleryPagesTests
                 ? """<div id="gdt"><a href="/s/aaaaaaaaaa/42-1"></a></div>"""
                 : limited
                     ? """<img id="img" src="https://ehgt.org/g/509.gif">"""
-                    : """<img id="img" src="/page.jpg" width="321" height="456">""";
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(html) });
+                    : """<img id="img" src="/animation.gif" width="321" height="456">""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(html)
+            });
         }));
         using var client = new EHentaiClient(http, http);
-        var pages = CreateGallery(1).Pages;
+        var gallery = CreateGallery(1);
 
-        var error = await Assert.ThrowsExactlyAsync<HttpRequestException>(async () => await pages.PreloadListAsync(client));
+        var error = await Assert.ThrowsExactlyAsync<HttpRequestException>(() => client.GetPageAsync(gallery, 0).AsTask());
         Assert.AreEqual((HttpStatusCode) 509, error.StatusCode);
-        Assert.IsFalse(pages.IsPreloaded);
         limited = false;
-        await pages.PreloadListAsync(client);
-        Assert.HasCount(1, pages);
-        Assert.AreEqual(new Uri("https://e-hentai.org/page.jpg"), pages[0].ImageUri);
-        Assert.AreEqual(321, pages[0].Width);
-        Assert.AreEqual(456, pages[0].Height);
+        var page = await client.GetPageAsync(gallery, 0);
+        var display = Assert.IsInstanceOfType<FileSource>(page.Display);
+        Assert.AreEqual(new Uri("https://e-hentai.org/animation.gif"), display.Uri);
+        Assert.AreEqual(321, display.Width);
+        Assert.AreEqual(456, display.Height);
     }
 
     [TestMethod]
@@ -115,10 +126,111 @@ public sealed class GalleryPagesTests
         using var client = new EHentaiClient(http, http);
         var gallery = CreateGallery(2);
 
-        await Assert.ThrowsAsync<OperationCanceledException>(() => client.GetPagesAsync(gallery, new CancellationToken(true)));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => client.GetPageAsync(gallery, 0, new CancellationToken(true)).AsTask());
         await Assert.ThrowsExactlyAsync<ArgumentException>(() => client.GetPageAsync(gallery, new Uri("https://e-hentai.org/s/aaaaaaaaaa/43-1")));
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(() => client.GetPageAsync(gallery, 2).AsTask());
         Assert.AreEqual(0, requests);
-        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => client.GetPagesAsync(gallery));
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => client.GetPageAsync(gallery, 0).AsTask());
         Assert.AreEqual(1, requests);
+    }
+
+    [TestMethod]
+    public async Task SeekingToTheLastGridSkipsIntermediateGridsAndSharesLinksBetweenReaders()
+    {
+        var requests = new List<string>();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var http = new HttpClient(new StubHandler(async (request, token) =>
+        {
+            var path = request.RequestUri!.PathAndQuery;
+            lock (requests)
+                requests.Add(path);
+            var body = path switch
+            {
+                "/g/42/0123456789/" => Grid(1, 2),
+                "/g/42/0123456789/?p=4" => Grid(9, 2),
+                "/s/aaaaaaaaaa/42-9" or "/s/aaaaaaaaaa/42-10" => """<img id="img" src="/display.jpg">""",
+                _ => throw new AssertFailedException($"Unexpected request to {path}.")
+            };
+            if (path.Contains("?p=4", StringComparison.Ordinal))
+            {
+                started.TrySetResult();
+                await resume.Task.WaitAsync(token);
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body)
+            };
+        }));
+        using var client = new EHentaiClient(http, http);
+        IGetArtworkService service = client;
+        var gallery = CreateGallery(10);
+        var ninth = service.GetPageAsync(gallery, 8).AsTask();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var tenth = service.GetPageAsync(gallery, 9).AsTask();
+        resume.SetResult();
+        var pages = await Task.WhenAll(ninth, tenth);
+        Assert.IsTrue(pages.All(page => page.Display is FileSource));
+        CollectionAssert.AreEquivalent(new[] { "/g/42/0123456789/", "/g/42/0123456789/?p=4", "/s/aaaaaaaaaa/42-9", "/s/aaaaaaaaaa/42-10" }, requests);
+
+        static string Grid(int start, int count) =>
+            "<div id='gdt'>" + string.Concat(Enumerable.Range(start, count).Select(i => $"<a href='/s/aaaaaaaaaa/42-{i}'></a>")) + "</div>";
+    }
+
+    [TestMethod]
+    [DataRow("", "", null)]
+    [DataRow("<div id='i2'><div>../upload.png :: 600 x 900 :: 2 KiB</div></div>", "", null)]
+    [DataRow("<div id='i2'><div>upload.gif :: 600 x 900 :: 2 KiB</div></div>", "", "upload.gif")]
+    [DataRow("", "download='named-original.png'", "named-original.png")]
+    public async Task OriginalFileNameComesFromUploadMetadata(string caption, string attributes, string? expected)
+    {
+        var html = $"""
+            <img id="img" src="/resized.webp">
+            {caption}
+            <div id="i6"><a href="/fullimg.php?gid=42" {attributes}>Download original</a></div>
+            """;
+        using var http = new HttpClient(new StubHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(html)
+            })));
+        using var client = new EHentaiClient(http, http);
+        var uri = new Uri("https://e-hentai.org/s/aaaaaaaaaa/42-1");
+
+        var page = await client.GetPageAsync(CreateGallery(1), uri);
+
+        var display = Assert.IsInstanceOfType<FileSource>(page.Display);
+        Assert.AreEqual("resized.webp", display.FileName);
+        var original = Assert.IsInstanceOfType<FileSource>(page.Original);
+        Assert.AreEqual(expected, original.FileName);
+    }
+
+    [TestMethod]
+    public async Task OverlappingRequestsForTheSamePageShareTheReaderRequest()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = 0;
+        using var http = new HttpClient(new StubHandler(async (request, token) =>
+        {
+            Interlocked.Increment(ref requests);
+            _ = started.TrySetResult();
+            await resume.Task.WaitAsync(token);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""<img id="img" src="/page.jpg">""")
+            };
+        }));
+        using var client = new EHentaiClient(http, http);
+        var gallery = CreateGallery(1);
+        var uri = new Uri("https://e-hentai.org/s/aaaaaaaaaa/42-1");
+        var first = client.GetPageAsync(gallery, uri);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var second = client.GetPageAsync(gallery, uri);
+        resume.SetResult();
+        await Task.WhenAll(first, second);
+        Assert.AreEqual(1, requests);
+        _ = await client.GetPageAsync(gallery, uri);
+        Assert.AreEqual(2, requests);
     }
 }

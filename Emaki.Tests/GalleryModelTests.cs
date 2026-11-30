@@ -49,7 +49,7 @@ public sealed class GalleryModelTests
     }
 
     [TestMethod]
-    public async Task RetriesCancelledPreloadAndRestoresStableGalleryMetadataFromHistory()
+    public async Task RetriesCancelledPageAndRestoresStableGalleryMetadataFromHistory()
     {
         var gallery = Gallery.Deserialize(Metadata);
         using var cancel = new CancellationTokenSource();
@@ -64,29 +64,31 @@ public sealed class GalleryModelTests
             var html = request.RequestUri!.AbsolutePath.StartsWith("/g/", StringComparison.Ordinal)
                 ? """<div id="gdt"><a href="/s/aaaaaaaaaa/42-1"></a></div>"""
                 : """<img id="img" src="https://example.org/session-image.jpg" width="120" height="240">""";
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(html) };
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(html)
+            };
         }));
         using var client = new EHentaiClient(http, http);
 
-        await Assert.ThrowsAsync<OperationCanceledException>(() => gallery.Pages.PreloadListAsync(client, cancel.Token).AsTask());
-        Assert.IsFalse(gallery.Pages.IsPreloaded);
-        await gallery.Pages.PreloadListAsync(client);
-        var page = gallery.Pages.Single();
-        Assert.AreEqual(new Uri("https://example.org/session-image.jpg"), page.ImageUri);
-        Assert.AreEqual(0, page.SetIndex);
-        Assert.AreEqual(gallery.Id, page.Id);
-        await gallery.Pages.PreloadListAsync(client);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => client.GetPageAsync(gallery, 0, cancel.Token).AsTask());
+        var page = await client.GetPageAsync(gallery, 0);
+        var display = Assert.IsInstanceOfType<FileSource>(page.Display);
+        Assert.AreEqual(new Uri("https://example.org/session-image.jpg"), display.Uri);
         Assert.AreEqual(3, requests);
 
         var serialized = gallery.Serialize();
         Assert.AreEqual("Emaki.Gallery", gallery.SerializeKey);
         Assert.DoesNotContain("session-image.jpg", serialized);
         var restored = Gallery.Deserialize(serialized);
-        Assert.IsFalse(restored.Pages.IsPreloaded);
+        Assert.AreEqual(gallery.PageCount, restored.PageCount);
+        var restoredPage = await client.GetPageAsync(restored, 0);
+        var restoredDisplay = Assert.IsInstanceOfType<FileSource>(restoredPage.Display);
+        Assert.AreEqual(display.Uri, restoredDisplay.Uri);
         Assert.AreEqual(gallery.Title, restored.Title);
         Assert.AreEqual(gallery.Id, restored.Id);
         Assert.AreEqual(gallery.JapaneseTitle, restored.JapaneseTitle);
         Assert.AreEqual(gallery.Torrents.Single().FileSize, restored.Torrents.Single().FileSize);
-        Assert.AreEqual(gallery.Thumbnails.Single().ImageUri, restored.Thumbnails.Single().ImageUri);
+        Assert.AreEqual(gallery.Thumbnails.Single().Uri, restored.Thumbnails.Single().Uri);
     }
 }

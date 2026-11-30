@@ -3,7 +3,9 @@ using System.Globalization;
 
 namespace Emaki;
 
-/// <summary>The gallery number and access token from a public E-Hentai gallery link.</summary>
+/// <summary>
+/// The gallery number and access token from a public E-Hentai gallery link.
+/// </summary>
 public readonly record struct GalleryId
 {
     public GalleryId(long gid, string token)

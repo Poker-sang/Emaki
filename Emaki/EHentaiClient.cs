@@ -7,7 +7,9 @@ using Misaki;
 
 namespace Emaki;
 
-/// <summary>Reads galleries from E-Hentai and exposes them through the Misaki artwork contracts.</summary>
+/// <summary>
+/// Reads galleries from E-Hentai and exposes them through the Misaki artwork contracts.
+/// </summary>
 public sealed partial class EHentaiClient : IGetArtworkService, IDownloadHttpClientService, IDisposable
 {
     public const string PlatformKey = "ehentai";
@@ -24,7 +26,9 @@ public sealed partial class EHentaiClient : IGetArtworkService, IDownloadHttpCli
         _imageClient.DefaultRequestHeaders.Referrer = GalleryBaseUri;
     }
 
-    /// <summary>Uses caller-owned clients for site/API requests and image downloads respectively.</summary>
+    /// <summary>
+    /// Uses caller-owned clients for site/API requests and image downloads respectively.
+    /// </summary>
     public EHentaiClient(HttpClient apiClient, HttpClient imageClient)
     {
         _apiClient = apiClient ?? throw new ArgumentNullException(nameof(apiClient));

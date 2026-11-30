@@ -10,7 +10,9 @@ namespace Emaki;
 
 public sealed partial class EHentaiClient
 {
-    /// <summary>Searches galleries in site order, fetching each result page as it is enumerated.</summary>
+    /// <summary>
+    /// Searches galleries in site order, fetching each result page as it is enumerated.
+    /// </summary>
     public async IAsyncEnumerable<Gallery> SearchAsync(string keyword, [EnumeratorCancellation] CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(keyword);

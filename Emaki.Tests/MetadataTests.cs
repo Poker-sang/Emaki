@@ -68,7 +68,7 @@ public sealed class MetadataTests
         var gallery = await ((IGetArtworkService) client).GetArtworkAsync(id.ToString());
         Assert.AreEqual(id, GalleryId.Parse(gallery.WebsiteUri.AbsoluteUri));
         Assert.AreEqual(EHentaiClient.PlatformKey, gallery.Platform);
-        Assert.AreEqual(3, ((IImageSet) gallery).PageCount);
+        Assert.AreEqual(3, ((IPagedArtwork) gallery).PageCount);
     }
 
     [TestMethod]

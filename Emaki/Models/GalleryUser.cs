@@ -15,7 +15,7 @@ internal sealed record GalleryUser(string Name, Uri WebsiteUri) : IUser
 
     public Uri? AppUri => null;
 
-    public IReadOnlyCollection<IImageFrame> Avatar => [];
+    public IReadOnlyCollection<FileSource> Avatar => [];
 
     public IReadOnlyDictionary<string, Uri> ContactInformation => ReadOnlyDictionary<string, Uri>.Empty;
 

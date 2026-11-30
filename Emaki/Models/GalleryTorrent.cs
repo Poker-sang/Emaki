@@ -3,7 +3,9 @@ using System.Text.Json.Serialization;
 
 namespace Emaki;
 
-/// <summary>A torrent listed in gallery metadata.</summary>
+/// <summary>
+/// A torrent listed in gallery metadata.
+/// </summary>
 public sealed class GalleryTorrent
 {
     [JsonPropertyName("hash")]

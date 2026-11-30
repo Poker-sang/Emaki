@@ -12,11 +12,15 @@ namespace Emaki;
 
 public sealed partial class EHentaiClient : IPostFavoriteService
 {
-    /// <summary>Gets membership in the signed-in user's favorites.</summary>
+    /// <summary>
+    /// Gets membership in the signed-in user's favorites.
+    /// </summary>
     public async Task<bool> GetFavoriteAsync(GalleryId id, CancellationToken token = default) =>
         (await GetFavoriteFormAsync(GetFavoriteUri(id), token).ConfigureAwait(false)).IsFavorite;
 
-    /// <summary>Updates membership and returns the favorite state confirmed by E-Hentai.</summary>
+    /// <summary>
+    /// Updates membership and returns the favorite state confirmed by E-Hentai.
+    /// </summary>
     public async Task<bool> PostFavoriteAsync(string id, bool favorite, CancellationToken token = default)
     {
         var uri = GetFavoriteUri(GalleryId.Parse(id));
