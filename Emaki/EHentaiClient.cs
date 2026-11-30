@@ -12,7 +12,7 @@ namespace Emaki;
 /// </summary>
 public sealed partial class EHentaiClient : IGetArtworkService, IDownloadHttpClientService, IDisposable
 {
-    public const string PlatformKey = "ehentai";
+    public const string PlatformKey = IPlatformInfo.EHentai;
     internal static readonly Uri GalleryBaseUri = new("https://e-hentai.org/");
     private static readonly Uri _ApiUri = new("https://api.e-hentai.org/api.php");
 

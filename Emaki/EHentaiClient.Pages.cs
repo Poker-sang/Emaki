@@ -206,15 +206,24 @@ public sealed partial class EHentaiClient
 
     private static FileSource? ReadOriginalImage(HtmlDocument document, Uri readerUri)
     {
-        var anchor = document.GetElementbyId("i6")?.SelectSingleNode(".//a[contains(@href,'fullimg.php')]");
-        if (anchor is null || ReadMediaUri(readerUri, anchor, "href") is not { } uri)
+        if (document.GetElementbyId("i6") is not { } downloadSection)
             return null;
-        var dimensions = OriginalDimensions().Match(HtmlEntity.DeEntitize(anchor.InnerText));
-        var size = new ImageSize(ParseDimension(dimensions.Groups[1].Value), ParseDimension(dimensions.Groups[2].Value));
-        return new FileSource(size, uri)
+
+        foreach (var anchor in downloadSection.Descendants("a"))
         {
-            FileName = GetImageFileName(HtmlEntity.DeEntitize(anchor.GetAttributeValue("download", ""))) ?? ReadUploadFileName(document)
-        };
+            if (ReadMediaUri(readerUri, anchor, "href") is not { } uri || !GalleryId.IsGalleryHost(uri))
+                continue;
+            if (uri.AbsolutePath is not "/fullimg.php" && uri.Segments is not ["/", "fullimg/", _, ..])
+                continue;
+
+            var dimensions = OriginalDimensions().Match(HtmlEntity.DeEntitize(anchor.InnerText));
+            var size = new ImageSize(ParseDimension(dimensions.Groups[1].Value), ParseDimension(dimensions.Groups[2].Value));
+            return new FileSource(size, uri)
+            {
+                FileName = GetImageFileName(HtmlEntity.DeEntitize(anchor.GetAttributeValue("download", ""))) ?? ReadUploadFileName(document)
+            };
+        }
+        return null;
     }
 
     private static string? ReadUploadFileName(HtmlDocument document)

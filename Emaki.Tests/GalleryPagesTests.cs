@@ -187,7 +187,10 @@ public sealed class GalleryPagesTests
         var html = $"""
             <img id="img" src="/resized.webp">
             {caption}
-            <div id="i6"><a href="/fullimg.php?gid=42" {attributes}>Download original</a></div>
+            <div id="i6">
+                <a href="/?from=fullimg.php">Gallery</a>
+                <a href="https://e-hentai.org/fullimg/42/1/example/sample" {attributes}>Download original</a>
+            </div>
             """;
         using var http = new HttpClient(new StubHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
@@ -202,7 +205,34 @@ public sealed class GalleryPagesTests
         var display = Assert.IsInstanceOfType<FileSource>(page.Display);
         Assert.AreEqual("resized.webp", display.FileName);
         var original = Assert.IsInstanceOfType<FileSource>(page.Original);
+        Assert.AreEqual(new Uri("https://e-hentai.org/fullimg/42/1/example/sample"), original.Uri);
         Assert.AreEqual(expected, original.FileName);
+    }
+
+    [TestMethod]
+    public async Task ReaderWithoutAnOriginalDownloadHasOnlyADisplaySource()
+    {
+        const string html = """
+            <img id="img" src="/resized.webp">
+            <a href="/fullimg/42/1/example/sample">Outside the download section</a>
+            <div id="i6">
+                <a href="/?from=fullimg.php">Gallery</a>
+                <a href="https://other.example/fullimg/42/1/example/sample">External link</a>
+                <a href="/fullimg-preview/42/1">Preview</a>
+            </div>
+            """;
+        using var http = new HttpClient(new StubHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(html)
+            })));
+        using var client = new EHentaiClient(http, http);
+        var uri = new Uri("https://e-hentai.org/s/aaaaaaaaaa/42-1");
+
+        var page = await client.GetPageAsync(CreateGallery(1), uri);
+
+        Assert.IsNull(page.Original);
+        Assert.IsInstanceOfType<FileSource>(page.Display);
     }
 
     [TestMethod]

@@ -28,7 +28,7 @@ using var stream = await client.GetImageDownloadClient().GetStreamAsync(display.
 
 ## 接入 Misaki
 
-`EHentaiClient.PlatformKey` 为 `ehentai`。同一个客户端实现了 `IGetArtworkService`、`IDownloadHttpClientService` 和 `IPostFavoriteService`。图库实现 `IPagedArtwork` 和 `Misaki.ISerializable`。持久化使用 `Gallery.Serialize()` 和 `Gallery.Deserialize(...)`，恢复后可根据保存的图库标识和页码重新获取图片地址。
+平台标识使用 Misaki 2.0.1 的 `IPlatformInfo.EHentai`（`"ehentai"`），也可通过 `EHentaiClient.PlatformKey` 访问。同一个客户端实现了 `IGetArtworkService`、`IDownloadHttpClientService` 和 `IPostFavoriteService`。图库实现 `IPagedArtwork` 和 `Misaki.ISerializable`。持久化使用 `Gallery.Serialize()` 和 `Gallery.Deserialize(...)`，恢复后可根据保存的图库标识和页码重新获取图片地址。
 
 ```csharp
 using Emaki;
@@ -42,7 +42,7 @@ if (page.Original is FileSource original)
     Console.WriteLine(original.FileName ?? original.Uri.ToString());
 ```
 
-页码从 0 开始。`ArtworkPage.Display` 是站点提供的显示图，`Original` 在当前会话允许下载原图时提供。Emaki 将它们映射为 `FileSource`。GIF 和 WebP 可以在单个文件中包含多帧，调用方可通过解码确定实际帧数。原图的 `FileName` 取自站点的下载名称或上传文件名，站点没有提供时为 `null`。同一页的显示图可能已被转换为 WebP，拥有独立的文件名。
+页码从 0 开始。`ArtworkPage.Display` 是站点提供的显示图，`Original` 在当前会话允许下载原图时提供。Emaki 将它们映射为 `FileSource`。GIF、WebP 和 APNG 都可以包含多帧。显示图可能是静态 WebP，而同一页的原图是扩展名为 `.png` 的 APNG，调用方可通过解码确定实际帧数。原图的 `FileName` 取自站点的下载名称或上传文件名，站点没有提供时为 `null`。同一页的显示图可能已被转换为 WebP，拥有独立的文件名。
 
 首次跳到后面的图片时，客户端通过第一个缩略图索引确定每个索引覆盖的页数，再直接请求目标索引和单个阅读页。在同一客户端中复用图库对象可以复用已加载的索引。上游 `gdata` 不提供当前用户的收藏状态，也不提供浏览量和收藏数，Misaki 映射中的对应值分别为 `false`、`-1` 和 `-1`。
 

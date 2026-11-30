@@ -7,7 +7,7 @@
     </PropertyGroup>
     <ItemGroup>
         <PackageReference Include="HtmlAgilityPack" Version="1.12.4" />
-        <PackageReference Include="Misaki" Version="2.0.0" />
+        <PackageReference Include="Misaki" Version="2.0.1" />
         <None Include="../README.md" Pack="true" PackagePath="/" />
     </ItemGroup>
 </Project>
