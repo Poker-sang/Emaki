@@ -8,6 +8,7 @@ using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 using Emaki.Net.Requests;
+using Emaki.Net.Responses;
 
 namespace Emaki;
 
@@ -34,13 +35,15 @@ public sealed partial class EHentaiClient
         foreach (var batch in requested.Distinct().Chunk(MaxBatchSize))
         {
             var request = new GalleryDataRequest(batch);
-            using var response = await PostApiAsync(request, EmakiJsonSerializerContext.Default.GalleryDataRequest, token).ConfigureAwait(false);
-
-            foreach (var entry in ReadArray(response, "gmetadata").EnumerateArray())
+            var response = await PostApiAsync(
+                request,
+                EmakiJsonSerializerContext.Default.GalleryDataRequest,
+                EmakiJsonSerializerContext.Default.GalleryDataResponse,
+                token).ConfigureAwait(false);
+            var entries = response.Entries ?? throw new InvalidDataException("E-Hentai returned no gallery metadata list.");
+            foreach (var entry in entries)
             {
-                ThrowOnApiError(entry);
-                var gallery = entry.Deserialize(EmakiJsonSerializerContext.Default.Gallery)
-                    ?? throw new InvalidDataException("Missing gallery metadata.");
+                var gallery = entry.Gallery;
                 var id = new GalleryId(gallery.Gid, gallery.GalleryToken);
                 if (!batch.Contains(id) || !galleries.TryAdd(id, gallery))
                     throw new InvalidDataException($"Unexpected gallery in metadata response: {id.Gid}.");
@@ -79,25 +82,26 @@ public sealed partial class EHentaiClient
         foreach (var batch in requested.Distinct().Chunk(MaxBatchSize))
         {
             var request = new GalleryTokensRequest(batch);
-            using var response = await PostApiAsync(request, EmakiJsonSerializerContext.Default.GalleryTokensRequest, token).ConfigureAwait(false);
+            var response = await PostApiAsync(
+                request,
+                EmakiJsonSerializerContext.Default.GalleryTokensRequest,
+                EmakiJsonSerializerContext.Default.GalleryTokensResponse,
+                token).ConfigureAwait(false);
+            var entries = response.Entries ?? throw new InvalidDataException("E-Hentai returned no gallery token list.");
 
             // E-Hentai can return a single token for several requested pages in the same gallery.
             var expected = batch.CountBy(page => page.Gid).ToDictionary();
             var received = new HashSet<long>();
-            foreach (var entry in ReadArray(response, "tokenlist").EnumerateArray())
+            foreach (var entry in entries)
             {
-                ThrowOnApiError(entry);
-                if (!entry.TryGetProperty("gid", out var number) || number.ValueKind is not JsonValueKind.Number || !number.TryGetInt64(out var gid)
-                    || !expected.TryGetValue(gid, out var count) || count is 0
-                    || !entry.TryGetProperty("token", out var accessToken) || accessToken.ValueKind is not JsonValueKind.String
-                    || accessToken.GetString() is not { } value || !GalleryId.IsValidToken(value))
-                    throw new InvalidDataException("The gallery token response was invalid.");
-                var id = new GalleryId(gid, value);
-                if (galleries.TryGetValue(gid, out var previous) && previous != id)
+                var id = entry?.GetGalleryId() ?? throw new InvalidDataException("The gallery token response contains an empty entry.");
+                if (!expected.TryGetValue(id.Gid, out var count) || count is 0)
+                    throw new InvalidDataException("E-Hentai returned an unexpected gallery token.");
+                if (galleries.TryGetValue(id.Gid, out var previous) && previous != id)
                     throw new InvalidDataException("E-Hentai returned conflicting tokens for the same gallery.");
-                galleries[gid] = id;
-                expected[gid] = count - 1;
-                _ = received.Add(gid);
+                galleries[id.Gid] = id;
+                expected[id.Gid] = count - 1;
+                _ = received.Add(id.Gid);
             }
             if (received.Count != expected.Count)
                 throw new InvalidDataException("E-Hentai omitted a requested gallery token.");
@@ -105,20 +109,33 @@ public sealed partial class EHentaiClient
         return requested.Select(page => galleries[page.Gid]).ToArray();
     }
 
-    private async Task<JsonDocument> PostApiAsync<TRequest>(
+    private async Task<TResponse> PostApiAsync<TRequest, TResponse>(
         TRequest request,
-        JsonTypeInfo<TRequest> typeInfo,
+        JsonTypeInfo<TRequest> requestType,
+        JsonTypeInfo<TResponse> responseType,
         CancellationToken token)
         where TRequest : ApiRequest
+        where TResponse : ApiResponse
     {
         await WaitForApiSlotAsync(token).ConfigureAwait(false);
-        using var content = JsonContent.Create(request, typeInfo);
+        using var content = JsonContent.Create(request, requestType);
         // The API treats a chunked body without Content-Length as an empty JSON request.
         await content.LoadIntoBufferAsync(token).ConfigureAwait(false);
         using var response = await _apiClient.PostAsync(_ApiUri, content, token).ConfigureAwait(false);
         _ = response.EnsureSuccessStatusCode();
         using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-        return await JsonDocument.ParseAsync(stream, cancellationToken: token).ConfigureAwait(false);
+        TResponse result;
+        try
+        {
+            result = await JsonSerializer.DeserializeAsync(stream, responseType, token).ConfigureAwait(false)
+                ?? throw new InvalidDataException($"E-Hentai returned a null response for {request.Method}.");
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException($"E-Hentai returned an invalid response for {request.Method}.", exception);
+        }
+        result.ThrowIfError();
+        return result;
     }
 
     private async Task WaitForApiSlotAsync(CancellationToken token)
@@ -142,26 +159,6 @@ public sealed partial class EHentaiClient
                 wait = interval - (now - _apiRequestTimes.Peek());
             }
             await Task.Delay(TimeSpan.FromMilliseconds(wait), token).ConfigureAwait(false);
-        }
-    }
-
-    private static JsonElement ReadArray(JsonDocument document, string key)
-    {
-        var root = document.RootElement;
-        ThrowOnApiError(root);
-        return root.TryGetProperty(key, out var entries) && entries.ValueKind is JsonValueKind.Array
-            ? entries
-            : throw new InvalidDataException($"E-Hentai returned no {key} array.");
-    }
-
-    private static void ThrowOnApiError(JsonElement item)
-    {
-        if (item.ValueKind is not JsonValueKind.Object)
-            throw new InvalidDataException("Expected an object in the API response.");
-        if (item.TryGetProperty("error", out var error))
-        {
-            var source = item.TryGetProperty("gid", out var gid) ? $"Gallery {gid}" : "E-Hentai";
-            throw new InvalidDataException($"{source}: {error}");
         }
     }
 }

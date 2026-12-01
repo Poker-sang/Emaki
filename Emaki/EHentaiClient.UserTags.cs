@@ -79,8 +79,11 @@ public sealed partial class EHentaiClient
         var session = set.Session ?? throw new UnauthorizedAccessException("The My Tags page did not provide API credentials.");
         options = NormalizeTagOptions(options);
         var request = new UpdateUserTagRequest(session, tagId, options);
-        using var result = await PostApiAsync(request, EmakiJsonSerializerContext.Default.UpdateUserTagRequest, token).ConfigureAwait(false);
-        ThrowOnApiError(result.RootElement);
+        _ = await PostApiAsync(
+            request,
+            EmakiJsonSerializerContext.Default.UpdateUserTagRequest,
+            EmakiJsonSerializerContext.Default.ApiResponse,
+            token).ConfigureAwait(false);
         var updated = await GetUserTagSetAsync(set.Id, token).ConfigureAwait(false);
         if (!updated.Tags.Any(tag => tag.Id == tagId && tag.Options == options))
             throw new InvalidDataException("The site did not confirm the requested tag options.");

@@ -87,7 +87,7 @@ public sealed class GalleryDetailsTests
             {
                 case "rategallery":
                     Assert.AreEqual(7, item.GetProperty("rating").GetInt32());
-                    return Reply("""{"rating_usr":"3.5","rating_cnt":20,"rating_avg":"3.8"}""");
+                    return Reply("""{"rating_usr":" 3.5 ","rating_cnt":"1,020","rating_avg":3.8}""");
                 case "taggallery":
                     Assert.AreEqual("artist:test", item.GetProperty("tags").GetString());
                     Assert.AreEqual(-1, item.GetProperty("vote").GetInt32());
@@ -95,18 +95,51 @@ public sealed class GalleryDetailsTests
                 case "votecomment":
                     Assert.AreEqual(12, item.GetProperty("comment_id").GetInt32());
                     Assert.AreEqual(1, item.GetProperty("comment_vote").GetInt32());
-                    return Reply("""{"comment_score":-2}""");
+                    return Reply("""{"comment_score":"-1,002"}""");
                 default:
                     throw new AssertFailedException(method);
             }
         }));
         using var client = new EHentaiClient(http, http);
         var session = (await client.GetGalleryDetailsAsync(_gallery)).ApiSession!;
-        Assert.AreEqual(new GalleryRating(3.5, 20, 3.8), await client.RateGalleryAsync(_gallery, session, 7));
+        Assert.AreEqual(new GalleryRating(3.5, 1020, 3.8), await client.RateGalleryAsync(_gallery, session, 7));
         await client.VoteTagAsync(_gallery, session, "artist:test", false);
-        Assert.AreEqual(-2, await client.VoteCommentAsync(_gallery, session, 12, true));
+        Assert.AreEqual(-1002, await client.VoteCommentAsync(_gallery, session, 12, true));
         Assert.AreEqual(new GalleryTagSuggestion("artist", "apples"), (await client.SuggestTagsAsync("apple")).Single());
         CollectionAssert.AreEqual(new[] { "rategallery", "taggallery", "votecomment", "tagsuggest" }, methods);
+    }
+
+    [TestMethod]
+    [DataRow("""{"tags":{}}""")]
+    [DataRow("""{"tags":[]}""")]
+    public async Task SuggestionsAcceptBothEmptyCollections(string body)
+    {
+        using var http = new HttpClient(new StubHandler((_, _) => Task.FromResult(Reply(body))));
+        using var client = new EHentaiClient(http, http);
+        Assert.IsEmpty(await client.SuggestTagsAsync("query"));
+    }
+
+    [TestMethod]
+    [DataRow("""{"tags":[{"ns":"artist","tn":"unexpected"}]}""")]
+    [DataRow("""{"tags":{"1":{"ns":"artist","tn":null}}}""")]
+    [DataRow("""{}""")]
+    public async Task InvalidSuggestionsAreRejected(string body)
+    {
+        using var http = new HttpClient(new StubHandler((_, _) => Task.FromResult(Reply(body))));
+        using var client = new EHentaiClient(http, http);
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => client.SuggestTagsAsync("query"));
+    }
+
+    [TestMethod]
+    [DataRow("""{"rating_cnt":1,"rating_avg":5}""")]
+    [DataRow("""{"rating_usr":2.5,"rating_cnt":1,"rating_avg":"NaN"}""")]
+    public async Task IncompleteAndNonFiniteRatingsAreRejected(string body)
+    {
+        using var http = new HttpClient(new StubHandler((request, _) =>
+            Task.FromResult(Reply(request.Method == HttpMethod.Get ? DetailPage : body))));
+        using var client = new EHentaiClient(http, http);
+        var session = (await client.GetGalleryDetailsAsync(_gallery)).ApiSession!;
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => client.RateGalleryAsync(_gallery, session, 5));
     }
 
     [TestMethod]

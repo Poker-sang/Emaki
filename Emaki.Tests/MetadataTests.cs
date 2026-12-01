@@ -46,6 +46,8 @@ public sealed class MetadataTests
 
     [TestMethod]
     [DataRow("""{"tokenlist":[]}""")]
+    [DataRow("""{"tokenlist":[null]}""")]
+    [DataRow("""{"tokenlist":[{"gid":42}]}""")]
     [DataRow("""{"tokenlist":[{"gid":43,"token":"0123456789"}]}""")]
     [DataRow("""{"tokenlist":[{"gid":42,"error":"File not found"}]}""")]
     public async Task InvalidGalleryTokenResultsAreReported(string response)
@@ -138,6 +140,7 @@ public sealed class MetadataTests
 
     [TestMethod]
     [DataRow("""{"error":"temporarily unavailable"}""", "temporarily unavailable")]
+    [DataRow("""{"error":null}""", "null error message")]
     [DataRow("""{"gmetadata":[{"gid":12,"error":"invalid token"}]}""", "invalid token")]
     [DataRow("""{"gmetadata":[]}""", "omitted")]
     public async Task MetadataErrorsDoNotReturnAnEmptyGallery(string response, string message)
@@ -146,6 +149,40 @@ public sealed class MetadataTests
         using var client = new EHentaiClient(http, http);
         var exception = await Assert.ThrowsExactlyAsync<InvalidDataException>(() => client.GetGalleryAsync(new GalleryId(12, "0123456789")));
         StringAssert.Contains(exception.Message, message);
+    }
+
+    [TestMethod]
+    public async Task MetadataEntryErrorsKeepTheirGalleryNumberInMixedBatches()
+    {
+        const string response = """
+            {
+                "gmetadata": [
+                    {"gid":42,"token":"0123456789","extra":{"error":"unrelated"},"title":"Gallery","filecount":"1"},
+                    {"extra":[{"gid":99}],"error":"Invalid token","gid":43}
+                ]
+            }
+            """;
+        using var http = new HttpClient(new StubHandler((_, _) => Task.FromResult(JsonResponse(response))));
+        using var client = new EHentaiClient(http, http);
+        var ids = new[] { new GalleryId(42, "0123456789"), new GalleryId(43, "0123456789") };
+
+        var error = await Assert.ThrowsExactlyAsync<InvalidDataException>(() => client.GetGalleriesAsync(ids));
+
+        StringAssert.Contains(error.Message, "43");
+        StringAssert.Contains(error.Message, "Invalid token");
+    }
+
+    [TestMethod]
+    public async Task SuccessfulMetadataRequiresTheGalleryFields()
+    {
+        const string response = """{"gmetadata":[{"gid":42,"token":"0123456789","title":"Gallery"}]}""";
+        using var http = new HttpClient(new StubHandler((_, _) => Task.FromResult(JsonResponse(response))));
+        using var client = new EHentaiClient(http, http);
+
+        var error = await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
+            client.GetGalleryAsync(new GalleryId(42, "0123456789")));
+
+        Assert.IsInstanceOfType<JsonException>(error.InnerException);
     }
 
     [TestMethod]

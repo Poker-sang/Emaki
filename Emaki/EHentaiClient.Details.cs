@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -96,13 +95,12 @@ public sealed partial class EHentaiClient
         ArgumentOutOfRangeException.ThrowIfLessThan(halfStars, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(halfStars, 10);
         var request = new RateGalleryRequest(id, session, halfStars);
-        using var result = await PostApiAsync(request, EmakiJsonSerializerContext.Default.RateGalleryRequest, token).ConfigureAwait(false);
-        var root = result.RootElement;
-        ThrowOnApiError(root);
-        return new GalleryRating(
-            ReadApiNumber(root, "rating_usr"),
-            ReadApiInteger(root, "rating_cnt"),
-            ReadApiNumber(root, "rating_avg"));
+        var result = await PostApiAsync(
+            request,
+            EmakiJsonSerializerContext.Default.RateGalleryRequest,
+            EmakiJsonSerializerContext.Default.RateGalleryResponse,
+            token).ConfigureAwait(false);
+        return result.GetRating();
     }
 
     public async Task VoteTagAsync(
@@ -114,8 +112,11 @@ public sealed partial class EHentaiClient
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
         var request = new VoteTagRequest(id, session, tag, upvote);
-        using var result = await PostApiAsync(request, EmakiJsonSerializerContext.Default.VoteTagRequest, token).ConfigureAwait(false);
-        ThrowOnApiError(result.RootElement);
+        _ = await PostApiAsync(
+            request,
+            EmakiJsonSerializerContext.Default.VoteTagRequest,
+            EmakiJsonSerializerContext.Default.ApiResponse,
+            token).ConfigureAwait(false);
     }
 
     public async Task<int> VoteCommentAsync(
@@ -127,29 +128,27 @@ public sealed partial class EHentaiClient
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(commentId);
         var request = new VoteCommentRequest(id, session, commentId, upvote);
-        using var result = await PostApiAsync(request, EmakiJsonSerializerContext.Default.VoteCommentRequest, token).ConfigureAwait(false);
-        ThrowOnApiError(result.RootElement);
-        return ReadApiInteger(result.RootElement, "comment_score");
+        var result = await PostApiAsync(
+            request,
+            EmakiJsonSerializerContext.Default.VoteCommentRequest,
+            EmakiJsonSerializerContext.Default.VoteCommentResponse,
+            token).ConfigureAwait(false);
+        return result.Score ?? throw new InvalidDataException("Invalid comment_score in the API response.");
     }
 
     public async Task<IReadOnlyList<GalleryTagSuggestion>> SuggestTagsAsync(string text, CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
         var request = new SuggestTagsRequest(text);
-        using var result = await PostApiAsync(request, EmakiJsonSerializerContext.Default.SuggestTagsRequest, token).ConfigureAwait(false);
-        var root = result.RootElement;
-        ThrowOnApiError(root);
-        if (!root.TryGetProperty("tags", out var tags))
-            throw new InvalidDataException("The tag suggestions response did not contain its tags.");
-        if (tags.ValueKind is JsonValueKind.Array && tags.GetArrayLength() is 0)
-            return [];
-        if (tags.ValueKind is not JsonValueKind.Object)
-            throw new InvalidDataException("Invalid tag suggestions.");
-        return tags.EnumerateObject()
-            .Select(pair => new GalleryTagSuggestion(
-                pair.Value.GetProperty("ns").GetString() ?? "",
-                pair.Value.GetProperty("tn").GetString() ?? throw new InvalidDataException("Missing suggested tag name.")))
-            .ToArray();
+        var result = await PostApiAsync(
+            request,
+            EmakiJsonSerializerContext.Default.SuggestTagsRequest,
+            EmakiJsonSerializerContext.Default.SuggestTagsResponse,
+            token).ConfigureAwait(false);
+        var tags = result.Tags ?? throw new InvalidDataException("The tag suggestions response did not contain its tags.");
+        return tags.Values.Select(tag => tag is { Name: { } name }
+            ? new GalleryTagSuggestion(tag.Namespace ?? "", name)
+            : throw new InvalidDataException("Missing suggested tag name.")).ToArray();
     }
 
     /// <summary>
@@ -193,14 +192,6 @@ public sealed partial class EHentaiClient
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id.Gid);
         return new Uri(GalleryBaseUri, $"g/{id}/");
     }
-
-    private static double ReadApiNumber(JsonElement item, string key) =>
-        item.TryGetProperty(key, out var value) && double.TryParse(value.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
-        && double.IsFinite(number) ? number : throw new InvalidDataException($"Invalid {key} in the API response.");
-
-    private static int ReadApiInteger(JsonElement item, string key) =>
-        item.TryGetProperty(key, out var value) && ParseSiteNumber(value.ToString()) is { } number
-            ? number : throw new InvalidDataException($"Invalid {key} in the API response.");
 
     private static int? ParseSiteNumber(string? text) =>
         int.TryParse(text, NumberStyles.Integer | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var number) ? number : null;

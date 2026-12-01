@@ -1,5 +1,7 @@
+using System.Collections.Generic;
 using System.Text.Json.Serialization;
 using Emaki.Net.Requests;
+using Emaki.Net.Responses;
 
 namespace Emaki;
 
@@ -36,4 +38,11 @@ namespace Emaki;
 [JsonSerializable(typeof(TagSetQuery))]
 [JsonSerializable(typeof(GalleryDetailsQuery))]
 [JsonSerializable(typeof(ReaderReloadQuery))]
+[JsonSerializable(typeof(ApiResponse))]
+[JsonSerializable(typeof(GalleryDataResponse))]
+[JsonSerializable(typeof(GalleryTokensResponse))]
+[JsonSerializable(typeof(RateGalleryResponse))]
+[JsonSerializable(typeof(VoteCommentResponse))]
+[JsonSerializable(typeof(SuggestTagsResponse))]
+[JsonSerializable(typeof(Dictionary<string, SuggestedTag>))]
 internal partial class EmakiJsonSerializerContext : JsonSerializerContext;
