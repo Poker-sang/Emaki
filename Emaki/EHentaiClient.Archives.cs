@@ -7,6 +7,8 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web;
+using Emaki.Net;
+using Emaki.Net.Requests;
 using HtmlAgilityPack;
 
 namespace Emaki;
@@ -16,7 +18,10 @@ public sealed partial class EHentaiClient
     public async Task<IReadOnlyList<GalleryTorrentListing>> GetTorrentsAsync(GalleryId id, CancellationToken token = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id.Gid);
-        var uri = new Uri(GalleryBaseUri, FormattableString.Invariant($"gallerytorrents.php?gid={id.Gid}&t={id.Token}"));
+        var uri = RequestEncoding.Query(
+            new Uri(GalleryBaseUri, "gallerytorrents.php"),
+            new GalleryQuery(id.Gid, id.Token),
+            EmakiJsonSerializerContext.Default.GalleryQuery);
         var document = await GetDocumentAsync(uri, token).ConfigureAwait(false);
         var list = document.GetElementbyId("torrentinfo") ?? throw new InvalidDataException("Missing gallery torrent list.");
         var result = new List<GalleryTorrentListing>();
@@ -73,28 +78,17 @@ public sealed partial class EHentaiClient
         CancellationToken token = default)
     {
         RequireArchiver(archiveUri);
-        var code = format switch
-        {
-            GalleryArchiveFormat.Original => "org",
-            GalleryArchiveFormat.Resampled => "res",
-            _ => throw new ArgumentOutOfRangeException(nameof(format))
-        };
-        var result = await PostSiteFormAsync(archiveUri, new()
-        {
-            ["dltype"] = code,
-            ["dlcheck"] = format is GalleryArchiveFormat.Original ? "Download Original Archive" : "Download Resample Archive"
-        }, token).ConfigureAwait(false);
+        var request = new UnlockArchiveRequest(format);
+        var result = await PostSiteFormAsync(archiveUri, request, EmakiJsonSerializerContext.Default.UnlockArchiveRequest, token)
+            .ConfigureAwait(false);
         return ParseArchive(archiveUri, result);
     }
 
     public async Task<GalleryArchive> CancelArchiveAsync(Uri archiveUri, CancellationToken token = default)
     {
         RequireArchiver(archiveUri);
-        var fields = new Dictionary<string, string>
-        {
-            ["invalidate_sessions"] = "1"
-        };
-        var response = await PostSiteFormAsync(archiveUri, fields, token).ConfigureAwait(false);
+        var response = await PostSiteFormAsync(archiveUri, new CancelArchiveRequest(),
+            EmakiJsonSerializerContext.Default.CancelArchiveRequest, token).ConfigureAwait(false);
         ThrowOnArchiveError(response);
         return await GetArchiveAsync(archiveUri, token).ConfigureAwait(false);
     }
@@ -109,11 +103,9 @@ public sealed partial class EHentaiClient
     {
         RequireArchiver(archiveUri);
         ArgumentException.ThrowIfNullOrWhiteSpace(resolution);
-        var fields = new Dictionary<string, string>
-        {
-            ["hathdl_xres"] = resolution
-        };
-        var response = await PostSiteFormAsync(archiveUri, fields, token).ConfigureAwait(false);
+        var request = new HathDownloadRequest(resolution);
+        var response = await PostSiteFormAsync(archiveUri, request, EmakiJsonSerializerContext.Default.HathDownloadRequest, token)
+            .ConfigureAwait(false);
         ThrowOnArchiveError(response);
         return SiteText(response.GetElementbyId("db")?.Elements("p").FirstOrDefault())
             ?? throw new InvalidDataException("Missing H@H request status.");

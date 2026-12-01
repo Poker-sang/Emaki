@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -8,6 +7,8 @@ using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Emaki.Net;
+using Emaki.Net.Requests;
 using HtmlAgilityPack;
 
 namespace Emaki;
@@ -42,16 +43,13 @@ public sealed partial class EHentaiClient
         string password,
         CancellationToken token)
     {
-        using var form = new FormUrlEncodedContent(new Dictionary<string, string>
-        {
-            ["referer"] = _Forums.AbsoluteUri + "?",
-            ["b"] = "",
-            ["bt"] = "",
-            ["UserName"] = userName,
-            ["PassWord"] = password,
-            ["CookieDate"] = "365"
-        });
-        using var response = await http.PostAsync(new Uri(_Forums, "?act=Login&CODE=01"), form, token).ConfigureAwait(false);
+        var request = new ForumLoginRequest(_Forums.AbsoluteUri + "?", userName, password);
+        using var form = RequestEncoding.Form(request, EmakiJsonSerializerContext.Default.ForumLoginRequest);
+        var uri = RequestEncoding.Query(
+            _Forums,
+            new ForumLoginQuery("Login", "01"),
+            EmakiJsonSerializerContext.Default.ForumLoginQuery);
+        using var response = await http.PostAsync(uri, form, token).ConfigureAwait(false);
         if (response.StatusCode is not HttpStatusCode.Found and not HttpStatusCode.SeeOther)
             _ = response.EnsureSuccessStatusCode();
         var session = cookies.GetCookies(GalleryBaseUri);
@@ -63,7 +61,10 @@ public sealed partial class EHentaiClient
     public async Task<ForumProfile> GetForumProfileAsync(long memberId, CancellationToken token = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(memberId);
-        var uri = new Uri(_Forums, FormattableString.Invariant($"?showuser={memberId}"));
+        var uri = RequestEncoding.Query(
+            _Forums,
+            new ForumMemberQuery(memberId),
+            EmakiJsonSerializerContext.Default.ForumMemberQuery);
         var doc = await GetDocumentAsync(uri, token).ConfigureAwait(false);
         var profile = doc.GetElementbyId("profilename") ?? throw new InvalidDataException("The forum profile is missing.");
         var user = doc.DocumentNode.SelectSingleNode("//*[contains(concat(' ',normalize-space(@class),' '),' home ')]/b/a");
@@ -81,12 +82,10 @@ public sealed partial class EHentaiClient
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         var existing = await GetSiteSettingsAsync(token).ConfigureAwait(false);
         var profile = existing.Profiles.FirstOrDefault(p => p.IsSelected) ?? existing.Profiles.First();
-        var result = ReadSettings(await PostSiteFormAsync(_Settings, new Dictionary<string, string>
-        {
-            ["profile_action"] = "create",
-            ["profile_name"] = name,
-            ["profile_set"] = profile.Id.ToString(CultureInfo.InvariantCulture)
-        }, token).ConfigureAwait(false));
+        var request = new CreateSiteProfileRequest(name, profile.Id);
+        var document = await PostSiteFormAsync(_Settings, request, EmakiJsonSerializerContext.Default.CreateSiteProfileRequest, token)
+            .ConfigureAwait(false);
+        var result = ReadSettings(document);
         if (!result.Profiles.Any(p => p.Name == name && existing.Profiles.All(old => old.Id != p.Id)))
             throw new InvalidDataException("The site did not confirm the new profile.");
         return result;
@@ -118,10 +117,8 @@ public sealed partial class EHentaiClient
     /// </summary>
     public async Task<ImageQuota> ResetImageQuotaAsync(CancellationToken token = default)
     {
-        var doc = await PostSiteFormAsync(_AccountHome, new Dictionary<string, string>
-        {
-            ["reset_imagelimit"] = "Reset Limit"
-        }, token).ConfigureAwait(false);
+        var doc = await PostSiteFormAsync(_AccountHome, new ResetImageQuotaRequest(),
+            EmakiJsonSerializerContext.Default.ResetImageQuotaRequest, token).ConfigureAwait(false);
         return ReadQuota(doc);
     }
 
@@ -158,7 +155,11 @@ public sealed partial class EHentaiClient
     /// </summary>
     public async Task<AccountBalance> GetAccountBalanceAsync(CancellationToken token = default)
     {
-        var exchange = await GetDocumentAsync(new Uri(GalleryBaseUri, "exchange.php?t=gp"), token).ConfigureAwait(false);
+        var exchangeUri = RequestEncoding.Query(
+            new Uri(GalleryBaseUri, "exchange.php"),
+            new ExchangeQuery("gp"),
+            EmakiJsonSerializerContext.Default.ExchangeQuery);
+        var exchange = await GetDocumentAsync(exchangeUri, token).ConfigureAwait(false);
         var hath = await GetDocumentAsync(new Uri(GalleryBaseUri, "hathperks.php"), token).ConfigureAwait(false);
         var buy = exchange.GetElementbyId("buyform") ?? throw new InvalidDataException("The GP exchange page is missing.");
         var sell = exchange.GetElementbyId("sellform") ?? throw new InvalidDataException("The GP exchange page is missing.");

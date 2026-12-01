@@ -26,6 +26,7 @@ public sealed class GalleryPagesTests
             Assert.AreEqual("e-hentai.org", uri.Host);
             Assert.AreEqual("/s/aaaaaaaaaa/42-1", uri.AbsolutePath);
             Assert.AreEqual("on", query["view"]);
+            StringAssert.Contains(uri.Query, "opaque=a%20b%2Bc&repeat=1&repeat=2");
             Assert.AreEqual(requests++ is 0 ? "previous" : "alternate+A&B", query["nl"]);
             Assert.HasCount(1, query.GetValues("nl")!);
             var html = $"""
@@ -44,7 +45,7 @@ public sealed class GalleryPagesTests
             });
         }));
         using var client = new EHentaiClient(http, http);
-        var uri = new Uri("https://e-hentai.org/s/aaaaaaaaaa/42-1?view=on&nl=previous");
+        var uri = new Uri("https://e-hentai.org/s/aaaaaaaaaa/42-1?view=on&opaque=a%20b%2Bc&repeat=1&repeat=2&nl=previous");
 
         var first = await client.GetReaderPageAsync(uri);
         Assert.AreEqual(uri, first.Uri);

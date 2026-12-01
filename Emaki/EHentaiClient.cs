@@ -1,11 +1,12 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
+using Emaki.Net;
 using HtmlAgilityPack;
 using Misaki;
 
@@ -84,9 +85,13 @@ public sealed partial class EHentaiClient : IGetArtworkService, IDownloadHttpCli
         return await ReadSiteDocumentAsync(response, token).ConfigureAwait(false);
     }
 
-    private async Task<HtmlDocument> PostSiteFormAsync(Uri uri, Dictionary<string, string> fields, CancellationToken token)
+    private async Task<HtmlDocument> PostSiteFormAsync<T>(
+        Uri uri,
+        T request,
+        JsonTypeInfo<T> typeInfo,
+        CancellationToken token)
     {
-        using var content = new FormUrlEncodedContent(fields);
+        using var content = RequestEncoding.Form(request, typeInfo);
         using var response = await _apiClient.PostAsync(uri, content, token).ConfigureAwait(false);
         return await ReadSiteDocumentAsync(response, token).ConfigureAwait(false);
     }

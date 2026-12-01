@@ -127,6 +127,10 @@ public sealed class AccountTests
                     break;
                 case "mass":
                     Assert.AreEqual("19", form["modify_usertags[]"]);
+                    Assert.AreEqual("", form["tagname_new"]);
+                    Assert.AreEqual("", form["tagcolor_new"]);
+                    Assert.AreEqual("0", form["usertag_target"]);
+                    Assert.AreEqual("10", form["tagweight_new"]);
                     rows = "";
                     break;
                 case "update":
@@ -184,6 +188,9 @@ public sealed class AccountTests
             Assert.AreEqual("test-user", form["UserName"]);
             Assert.AreEqual("mock&+pass", form["PassWord"]);
             Assert.AreEqual("365", form["CookieDate"]);
+            Assert.AreEqual("", form["b"]);
+            Assert.AreEqual("", form["bt"]);
+            Assert.AreEqual("https://forums.e-hentai.org/index.php?", form["referer"]);
             var scope = galleryCookies ? ".e-hentai.org" : "forums.e-hentai.org";
             cookies.Add(new Cookie("ipb_member_id", "25", "/", scope));
             cookies.Add(new Cookie("ipb_pass_hash", "fixture", "/", scope));

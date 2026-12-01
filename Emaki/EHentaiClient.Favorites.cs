@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Emaki.Net;
+using Emaki.Net.Requests;
 using HtmlAgilityPack;
 using Misaki;
 
@@ -88,13 +90,9 @@ public sealed partial class EHentaiClient : IPostFavoriteService
 
     private async Task<GalleryFavorite> WriteFavoriteAsync(GalleryId id, int? folder, string note, CancellationToken token)
     {
-        _ = await PostSiteFormAsync(GetFavoriteUri(id), new Dictionary<string, string>
-        {
-            ["favcat"] = folder?.ToString(CultureInfo.InvariantCulture) ?? "favdel",
-            ["favnote"] = note,
-            ["apply"] = folder.HasValue ? "Add to Favorites" : "Apply Changes",
-            ["update"] = "1"
-        }, token).ConfigureAwait(false);
+        var request = new FavoriteFormRequest(folder, note);
+        _ = await PostSiteFormAsync(GetFavoriteUri(id), request, EmakiJsonSerializerContext.Default.FavoriteFormRequest, token)
+            .ConfigureAwait(false);
         return await GetFavoriteEntryAsync(id, token).ConfigureAwait(false);
     }
 
@@ -133,7 +131,11 @@ public sealed partial class EHentaiClient : IPostFavoriteService
             FavoriteSortOrder.PublishedTime => "fs_p",
             _ => throw new ArgumentOutOfRangeException(nameof(sort))
         };
-        var document = await GetDocumentAsync(new Uri(GalleryBaseUri, $"favorites.php?inline_set={option}"), token).ConfigureAwait(false);
+        var uri = RequestEncoding.Query(
+            new Uri(GalleryBaseUri, "favorites.php"),
+            new FavoriteSortQuery(option),
+            EmakiJsonSerializerContext.Default.FavoriteSortQuery);
+        var document = await GetDocumentAsync(uri, token).ConfigureAwait(false);
         return ReadFavoriteSort(document) ?? throw new InvalidDataException("The favorites page omitted its selected sort order.");
     }
 
@@ -151,6 +153,9 @@ public sealed partial class EHentaiClient : IPostFavoriteService
     private static Uri GetFavoriteUri(GalleryId id)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id.Gid);
-        return new Uri(GalleryBaseUri, FormattableString.Invariant($"gallerypopups.php?gid={id.Gid}&t={id.Token}&act=addfav"));
+        return RequestEncoding.Query(
+            new Uri(GalleryBaseUri, "gallerypopups.php"),
+            new GalleryQuery(id.Gid, id.Token, "addfav"),
+            EmakiJsonSerializerContext.Default.GalleryQuery);
     }
 }

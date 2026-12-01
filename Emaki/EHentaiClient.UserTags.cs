@@ -4,9 +4,11 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
-using System.Net.Http;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
+using Emaki.Net;
+using Emaki.Net.Requests;
 using HtmlAgilityPack;
 
 namespace Emaki;
@@ -25,15 +27,9 @@ public sealed partial class EHentaiClient
     {
         ArgumentNullException.ThrowIfNull(name);
         color = NormalizeTagColor(color);
-        var form = new Dictionary<string, string>
-        {
-            ["tagset_action"] = "update",
-            ["tagset_name"] = name,
-            ["tagset_color"] = color ?? ""
-        };
-        if (enabled)
-            form.Add("tagset_enable", "on");
-        var result = await PostTagSetAsync(setId, form, token).ConfigureAwait(false);
+        var request = new UpdateTagSetRequest(name, enabled, color);
+        var result = await PostTagSetAsync(setId, request, EmakiJsonSerializerContext.Default.UpdateTagSetRequest, token)
+            .ConfigureAwait(false);
         if (result.Enabled != enabled || result.Color != color
             || name.Length > 0 && result.Sets.First(s => s.Id == setId).Name != name)
             throw new InvalidDataException("The site did not confirm the requested tag set settings.");
@@ -48,19 +44,9 @@ public sealed partial class EHentaiClient
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
         options = NormalizeTagOptions(options);
-        var form = new Dictionary<string, string>
-        {
-            ["usertag_action"] = "add",
-            ["usertag_target"] = "0",
-            ["tagname_new"] = tag,
-            ["tagcolor_new"] = options.Color ?? "",
-            ["tagweight_new"] = options.Weight.ToString(CultureInfo.InvariantCulture)
-        };
-        if (options.Watched)
-            form.Add("tagwatch_new", "on");
-        if (options.Hidden)
-            form.Add("taghide_new", "on");
-        var result = await PostTagSetAsync(setId, form, token).ConfigureAwait(false);
+        var request = new AddUserTagRequest(tag, options);
+        var result = await PostTagSetAsync(setId, request, EmakiJsonSerializerContext.Default.AddUserTagRequest, token)
+            .ConfigureAwait(false);
         if (!result.Tags.Any(item => string.Equals(item.Name, tag, StringComparison.OrdinalIgnoreCase) && item.Options == options))
             throw new InvalidDataException("The site did not confirm the requested tag and its options.");
         return result;
@@ -69,16 +55,9 @@ public sealed partial class EHentaiClient
     public async Task<UserTagSet> RemoveUserTagAsync(int setId, int tagId, CancellationToken token = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tagId);
-        var form = new Dictionary<string, string>
-        {
-            ["usertag_action"] = "mass",
-            ["usertag_target"] = "0",
-            ["tagname_new"] = "",
-            ["tagcolor_new"] = "",
-            ["tagweight_new"] = "10",
-            ["modify_usertags[]"] = tagId.ToString(CultureInfo.InvariantCulture)
-        };
-        var result = await PostTagSetAsync(setId, form, token).ConfigureAwait(false);
+        var request = new RemoveUserTagRequest(tagId);
+        var result = await PostTagSetAsync(setId, request, EmakiJsonSerializerContext.Default.RemoveUserTagRequest, token)
+            .ConfigureAwait(false);
         if (result.Tags.Any(t => t.Id == tagId))
             throw new InvalidDataException("The site still lists the removed user tag.");
         return result;
@@ -99,13 +78,8 @@ public sealed partial class EHentaiClient
             throw new ArgumentException("The tag is missing from this set.", nameof(tagId));
         var session = set.Session ?? throw new UnauthorizedAccessException("The My Tags page did not provide API credentials.");
         options = NormalizeTagOptions(options);
-        var data = session.CreateRequest("setusertag");
-        data["tagid"] = tagId;
-        data["tagcolor"] = options.Color ?? "";
-        data["tagwatch"] = options.Watched ? 1 : 0;
-        data["taghide"] = options.Hidden ? 1 : 0;
-        data["tagweight"] = options.Weight.ToString(CultureInfo.InvariantCulture);
-        using var result = await PostApiAsync(data, token).ConfigureAwait(false);
+        var request = new UpdateUserTagRequest(session, tagId, options);
+        using var result = await PostApiAsync(request, EmakiJsonSerializerContext.Default.UpdateUserTagRequest, token).ConfigureAwait(false);
         ThrowOnApiError(result.RootElement);
         var updated = await GetUserTagSetAsync(set.Id, token).ConfigureAwait(false);
         if (!updated.Tags.Any(tag => tag.Id == tagId && tag.Options == options))
@@ -134,13 +108,16 @@ public sealed partial class EHentaiClient
     private static Uri TagSetUri(int setId)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(setId);
-        return new Uri(GalleryBaseUri, FormattableString.Invariant($"mytags?tagset={setId}"));
+        return RequestEncoding.Query(
+            new Uri(GalleryBaseUri, "mytags"),
+            new TagSetQuery(setId),
+            EmakiJsonSerializerContext.Default.TagSetQuery);
     }
 
-    private async Task<UserTagSet> PostTagSetAsync(int setId, Dictionary<string, string> fields, CancellationToken token)
+    private async Task<UserTagSet> PostTagSetAsync<T>(int setId, T request, JsonTypeInfo<T> typeInfo, CancellationToken token)
     {
         var uri = TagSetUri(setId);
-        using var form = new FormUrlEncodedContent(fields);
+        using var form = RequestEncoding.Form(request, typeInfo);
         using var response = await _apiClient.PostAsync(uri, form, token).ConfigureAwait(false);
         if (response.StatusCode is HttpStatusCode.Found or HttpStatusCode.SeeOther)
             return await GetUserTagSetAsync(setId, token).ConfigureAwait(false);

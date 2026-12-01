@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using HtmlAgilityPack;
 
@@ -10,11 +9,11 @@ namespace Emaki;
 /// </summary>
 public sealed partial class GalleryApiSession
 {
-    private readonly string _key;
-
-    private GalleryApiSession(long userId, string key) => (UserId, _key) = (userId, key);
+    private GalleryApiSession(long userId, string key) => (UserId, Key) = (userId, key);
 
     public long UserId { get; }
+
+    internal string Key { get; }
 
     internal static GalleryApiSession? Parse(HtmlDocument document, long fallbackUserId = 0)
     {
@@ -30,13 +29,6 @@ public sealed partial class GalleryApiSession
         }
         return userId > 0 && key is not null ? new(userId, key) : null;
     }
-
-    internal JsonObject CreateRequest(string method) => new()
-    {
-        ["method"] = method,
-        ["apiuid"] = UserId,
-        ["apikey"] = _key
-    };
 
     [GeneratedRegex("""\bapiuid\s*=\s*['"]?(\d+)\b""")]
     private static partial Regex UserIdAssignment();

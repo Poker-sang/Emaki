@@ -1,7 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
+using Emaki.Net;
+using Emaki.Net.Requests;
 
 namespace Emaki;
 
@@ -86,28 +87,23 @@ public sealed record GallerySearchOptions
             || DisableLanguageFilter || DisableUploaderFilter || DisableTagFilter))
             throw new ArgumentException("Gallery filters apply to the front page and watched list.");
 
-        var parameters = new List<KeyValuePair<string, string>>();
-        void Add(string name, string? value)
+        var query = new GallerySearchQuery
         {
-            if (value is not null)
-                parameters.Add(new(name, value));
-        }
-        Add("f_search", GetSearchText());
-        if (IncludedCategories is { } categories)
-            Add("f_cats", ((int) (GalleryCategories.All ^ categories)).ToString(CultureInfo.InvariantCulture));
-        Add("f_sh", ExpungedOnly ? "on" : null);
-        Add("f_sto", WithTorrentsOnly ? "on" : null);
-        Add("f_spf", MinimumPages?.ToString(CultureInfo.InvariantCulture));
-        Add("f_spt", MaximumPages?.ToString(CultureInfo.InvariantCulture));
-        Add("f_srdd", MinimumRating is > 1 ? MinimumRating.Value.ToString(CultureInfo.InvariantCulture) : null);
-        Add("f_sfl", DisableLanguageFilter ? "on" : null);
-        Add("f_sfu", DisableUploaderFilter ? "on" : null);
-        Add("f_sft", DisableTagFilter ? "on" : null);
-        Add("favcat", FavoriteFolder?.ToString(CultureInfo.InvariantCulture));
-        Add("next", NextCursor);
-        Add("prev", PreviousCursor);
-        Add("seek", SeekDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-
+            SearchText = GetSearchText(),
+            ExcludedCategories = IncludedCategories is { } categories ? (int) (GalleryCategories.All ^ categories) : null,
+            Expunged = ExpungedOnly ? "on" : null,
+            WithTorrents = WithTorrentsOnly ? "on" : null,
+            MinimumPages = MinimumPages,
+            MaximumPages = MaximumPages,
+            MinimumRating = MinimumRating is > 1 ? MinimumRating : null,
+            DisableLanguageFilter = DisableLanguageFilter ? "on" : null,
+            DisableUploaderFilter = DisableUploaderFilter ? "on" : null,
+            DisableTagFilter = DisableTagFilter ? "on" : null,
+            FavoriteFolder = FavoriteFolder,
+            NextCursor = NextCursor,
+            PreviousCursor = PreviousCursor,
+            SeekDate = SeekDate
+        };
         var path = List switch
         {
             GalleryList.FrontPage => "",
@@ -116,8 +112,10 @@ public sealed record GallerySearchOptions
             GalleryList.Favorites => "favorites.php",
             _ => throw new ArgumentOutOfRangeException(nameof(List))
         };
-        var query = string.Join('&', parameters.Select(pair => $"{pair.Key}={Uri.EscapeDataString(pair.Value)}"));
-        return new Uri(EHentaiClient.GalleryBaseUri, query.Length is 0 ? path : $"{path}?{query}");
+        return RequestEncoding.Query(
+            new Uri(EHentaiClient.GalleryBaseUri, path),
+            query,
+            EmakiJsonSerializerContext.Default.GallerySearchQuery);
     }
 
     private string? GetSearchText()

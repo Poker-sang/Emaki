@@ -12,6 +12,8 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web;
+using Emaki.Net;
+using Emaki.Net.Requests;
 using HtmlAgilityPack;
 using Misaki;
 
@@ -129,7 +131,10 @@ public sealed partial class EHentaiClient
 
     private async Task<GalleryThumbnail[]> ReadGridAsync(Gallery gallery, int grid, int start, CancellationToken token)
     {
-        var uri = grid is 0 ? gallery.WebsiteUri : new Uri(gallery.WebsiteUri, FormattableString.Invariant($"?p={grid}"));
+        var uri = RequestEncoding.Query(
+            gallery.WebsiteUri,
+            new GalleryDetailsQuery(Page: grid is 0 ? null : grid),
+            EmakiJsonSerializerContext.Default.GalleryDetailsQuery);
         var document = await GetDocumentAsync(uri, token).ConfigureAwait(false);
         var container = document.GetElementbyId("gdt") ?? throw new InvalidDataException("The gallery thumbnail index is missing.");
         var thumbnails = new List<GalleryThumbnail>();
@@ -239,13 +244,11 @@ public sealed partial class EHentaiClient
         if (string.IsNullOrEmpty(page.ReloadKey))
             throw new InvalidOperationException("The reader did not offer an alternate image server.");
 
-        var query = HttpUtility.ParseQueryString(page.Uri.Query);
-        query["nl"] = page.ReloadKey;
-        var builder = new UriBuilder(page.Uri)
-        {
-            Query = query.ToString()
-        };
-        return GetReaderPageAsync(builder.Uri, token);
+        var uri = RequestEncoding.Query(
+            page.Uri,
+            new ReaderReloadQuery(page.ReloadKey),
+            EmakiJsonSerializerContext.Default.ReaderReloadQuery);
+        return GetReaderPageAsync(uri, token);
     }
 
     private async Task<ReaderPage> ReadReaderPageAsync(Uri readerUri, long gid, int pageNumber, CancellationToken token)

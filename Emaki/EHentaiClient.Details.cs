@@ -4,10 +4,12 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
-using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Emaki.Net;
+using Emaki.Net.Requests;
 using HtmlAgilityPack;
 
 namespace Emaki;
@@ -20,7 +22,11 @@ public sealed partial class EHentaiClient
         CancellationToken token = default)
     {
         var uri = DetailsUri(id);
-        var document = await GetDocumentAsync(allComments ? new Uri(uri, "?hc=1") : uri, token).ConfigureAwait(false);
+        var detailsUri = RequestEncoding.Query(
+            uri,
+            new GalleryDetailsQuery(ShowAllComments: allComments ? 1 : null),
+            EmakiJsonSerializerContext.Default.GalleryDetailsQuery);
+        var document = await GetDocumentAsync(detailsUri, token).ConfigureAwait(false);
         var title = SiteText(document.GetElementbyId("gn"))
             ?? throw new InvalidDataException("The response did not contain a gallery title.");
         var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -89,9 +95,8 @@ public sealed partial class EHentaiClient
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(halfStars, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(halfStars, 10);
-        var payload = GalleryMutation("rategallery", id, session);
-        payload["rating"] = halfStars;
-        using var result = await PostApiAsync(payload, token).ConfigureAwait(false);
+        var request = new RateGalleryRequest(id, session, halfStars);
+        using var result = await PostApiAsync(request, EmakiJsonSerializerContext.Default.RateGalleryRequest, token).ConfigureAwait(false);
         var root = result.RootElement;
         ThrowOnApiError(root);
         return new GalleryRating(
@@ -108,10 +113,8 @@ public sealed partial class EHentaiClient
         CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
-        var payload = GalleryMutation("taggallery", id, session);
-        payload["tags"] = tag;
-        payload["vote"] = upvote ? 1 : -1;
-        using var result = await PostApiAsync(payload, token).ConfigureAwait(false);
+        var request = new VoteTagRequest(id, session, tag, upvote);
+        using var result = await PostApiAsync(request, EmakiJsonSerializerContext.Default.VoteTagRequest, token).ConfigureAwait(false);
         ThrowOnApiError(result.RootElement);
     }
 
@@ -123,10 +126,8 @@ public sealed partial class EHentaiClient
         CancellationToken token = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(commentId);
-        var payload = GalleryMutation("votecomment", id, session);
-        payload["comment_id"] = commentId;
-        payload["comment_vote"] = upvote ? 1 : -1;
-        using var result = await PostApiAsync(payload, token).ConfigureAwait(false);
+        var request = new VoteCommentRequest(id, session, commentId, upvote);
+        using var result = await PostApiAsync(request, EmakiJsonSerializerContext.Default.VoteCommentRequest, token).ConfigureAwait(false);
         ThrowOnApiError(result.RootElement);
         return ReadApiInteger(result.RootElement, "comment_score");
     }
@@ -134,12 +135,8 @@ public sealed partial class EHentaiClient
     public async Task<IReadOnlyList<GalleryTagSuggestion>> SuggestTagsAsync(string text, CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
-        var payload = new JsonObject
-        {
-            ["method"] = "tagsuggest",
-            ["text"] = text
-        };
-        using var result = await PostApiAsync(payload, token).ConfigureAwait(false);
+        var request = new SuggestTagsRequest(text);
+        using var result = await PostApiAsync(request, EmakiJsonSerializerContext.Default.SuggestTagsRequest, token).ConfigureAwait(false);
         var root = result.RootElement;
         ThrowOnApiError(root);
         if (!root.TryGetProperty("tags", out var tags))
@@ -164,11 +161,7 @@ public sealed partial class EHentaiClient
         CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
-        var fields = new Dictionary<string, string>
-        {
-            ["commenttext_new"] = text
-        };
-        return WriteCommentAsync(id, fields, token);
+        return WriteCommentAsync(id, new AddGalleryCommentRequest(text), EmakiJsonSerializerContext.Default.AddGalleryCommentRequest, token);
     }
 
     public Task<IReadOnlyList<GalleryComment>> EditCommentAsync(
@@ -179,19 +172,17 @@ public sealed partial class EHentaiClient
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(commentId);
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
-        return WriteCommentAsync(id, new()
-        {
-            ["edit_comment"] = commentId.ToString(CultureInfo.InvariantCulture),
-            ["commenttext_edit"] = text
-        }, token);
+        var request = new EditGalleryCommentRequest(commentId, text);
+        return WriteCommentAsync(id, request, EmakiJsonSerializerContext.Default.EditGalleryCommentRequest, token);
     }
 
-    private async Task<IReadOnlyList<GalleryComment>> WriteCommentAsync(
+    private async Task<IReadOnlyList<GalleryComment>> WriteCommentAsync<T>(
         GalleryId id,
-        Dictionary<string, string> fields,
+        T request,
+        JsonTypeInfo<T> typeInfo,
         CancellationToken token)
     {
-        var response = await PostSiteFormAsync(DetailsUri(id), fields, token).ConfigureAwait(false);
+        var response = await PostSiteFormAsync(DetailsUri(id), request, typeInfo, token).ConfigureAwait(false);
         if (response.DocumentNode.Descendants("p").FirstOrDefault(p => p.HasClass("br")) is { } error && SiteText(error) is { } message)
             throw new InvalidDataException(message);
         return (await GetGalleryDetailsAsync(id, true, token).ConfigureAwait(false)).Comments;
@@ -201,16 +192,6 @@ public sealed partial class EHentaiClient
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id.Gid);
         return new Uri(GalleryBaseUri, $"g/{id}/");
-    }
-
-    private static JsonObject GalleryMutation(string method, GalleryId id, GalleryApiSession session)
-    {
-        ArgumentNullException.ThrowIfNull(session);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id.Gid);
-        var payload = session.CreateRequest(method);
-        payload["gid"] = id.Gid;
-        payload["token"] = id.Token;
-        return payload;
     }
 
     private static double ReadApiNumber(JsonElement item, string key) =>

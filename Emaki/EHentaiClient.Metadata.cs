@@ -2,12 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Net.Http;
-using System.Text;
+using System.Net.Http.Json;
 using System.Text.Json;
-using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
+using Emaki.Net.Requests;
 
 namespace Emaki;
 
@@ -33,15 +33,8 @@ public sealed partial class EHentaiClient
         var galleries = new Dictionary<GalleryId, Gallery>();
         foreach (var batch in requested.Distinct().Chunk(MaxBatchSize))
         {
-            var pairs = new JsonArray();
-            foreach (var id in batch)
-                pairs.Add((JsonNode) new JsonArray(id.Gid, id.Token));
-            using var response = await PostApiAsync(new JsonObject
-            {
-                ["method"] = "gdata",
-                ["gidlist"] = pairs,
-                ["namespace"] = 1
-            }, token).ConfigureAwait(false);
+            var request = new GalleryDataRequest(batch);
+            using var response = await PostApiAsync(request, EmakiJsonSerializerContext.Default.GalleryDataRequest, token).ConfigureAwait(false);
 
             foreach (var entry in ReadArray(response, "gmetadata").EnumerateArray())
             {
@@ -74,25 +67,19 @@ public sealed partial class EHentaiClient
     {
         ArgumentNullException.ThrowIfNull(pageUris);
         token.ThrowIfCancellationRequested();
-        var requested = new (long Gid, string PageToken, int Number)[pageUris.Count];
+        var requested = new GalleryLookup[pageUris.Count];
         for (var i = 0; i < requested.Length; ++i)
         {
             if (pageUris[i] is not { } uri || !TryParsePageUri(uri, out var gid, out var pageToken, out var number))
                 throw new ArgumentException("Expected an E-Hentai reader page URL.", nameof(pageUris));
-            requested[i] = (gid, pageToken.ToLowerInvariant(), number);
+            requested[i] = new GalleryLookup(gid, pageToken.ToLowerInvariant(), number);
         }
 
         var galleries = new Dictionary<long, GalleryId>();
         foreach (var batch in requested.Distinct().Chunk(MaxBatchSize))
         {
-            var pages = new JsonArray();
-            foreach (var page in batch)
-                pages.Add((JsonNode) new JsonArray(page.Gid, page.PageToken, page.Number));
-            using var response = await PostApiAsync(new JsonObject
-            {
-                ["method"] = "gtoken",
-                ["pagelist"] = pages
-            }, token).ConfigureAwait(false);
+            var request = new GalleryTokensRequest(batch);
+            using var response = await PostApiAsync(request, EmakiJsonSerializerContext.Default.GalleryTokensRequest, token).ConfigureAwait(false);
 
             // E-Hentai can return a single token for several requested pages in the same gallery.
             var expected = batch.CountBy(page => page.Gid).ToDictionary();
@@ -118,10 +105,16 @@ public sealed partial class EHentaiClient
         return requested.Select(page => galleries[page.Gid]).ToArray();
     }
 
-    private async Task<JsonDocument> PostApiAsync(JsonObject payload, CancellationToken token)
+    private async Task<JsonDocument> PostApiAsync<TRequest>(
+        TRequest request,
+        JsonTypeInfo<TRequest> typeInfo,
+        CancellationToken token)
+        where TRequest : ApiRequest
     {
         await WaitForApiSlotAsync(token).ConfigureAwait(false);
-        using var content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+        using var content = JsonContent.Create(request, typeInfo);
+        // The API treats a chunked body without Content-Length as an empty JSON request.
+        await content.LoadIntoBufferAsync(token).ConfigureAwait(false);
         using var response = await _apiClient.PostAsync(_ApiUri, content, token).ConfigureAwait(false);
         _ = response.EnsureSuccessStatusCode();
         using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);

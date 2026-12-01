@@ -88,6 +88,7 @@ public sealed class MetadataTests
             Assert.AreEqual(HttpMethod.Post, request.Method);
             Assert.AreEqual("https://api.e-hentai.org/api.php", request.RequestUri!.AbsoluteUri);
             Assert.AreEqual("application/json", request.Content!.Headers.ContentType!.MediaType);
+            Assert.IsGreaterThan(0L, request.Content.Headers.ContentLength ?? 0);
             using var json = JsonDocument.Parse(await request.Content.ReadAsStringAsync(token));
             Assert.AreEqual("gdata", json.RootElement.GetProperty("method").GetString());
             Assert.AreEqual(1, json.RootElement.GetProperty("namespace").GetInt32());

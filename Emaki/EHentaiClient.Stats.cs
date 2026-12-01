@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Emaki.Net;
+using Emaki.Net.Requests;
 using HtmlAgilityPack;
 
 namespace Emaki;
@@ -17,7 +19,10 @@ public sealed partial class EHentaiClient
     public async Task<GalleryStats> GetGalleryStatsAsync(GalleryId id, CancellationToken token = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id.Gid);
-        var uri = new Uri(GalleryBaseUri, FormattableString.Invariant($"stats.php?gid={id.Gid}&t={id.Token}"));
+        var uri = RequestEncoding.Query(
+            new Uri(GalleryBaseUri, "stats.php"),
+            new GalleryQuery(id.Gid, id.Token),
+            EmakiJsonSerializerContext.Default.GalleryQuery);
         var document = await GetDocumentAsync(uri, token).ConfigureAwait(false);
         var box = document.DocumentNode.Descendants().FirstOrDefault(node => node.HasClass("stuffbox")
             && node.SelectSingleNode("p/strong") is not null);

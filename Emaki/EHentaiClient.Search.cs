@@ -4,10 +4,11 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Emaki.Net;
+using Emaki.Net.Requests;
 using HtmlAgilityPack;
 
 namespace Emaki;
@@ -76,8 +77,11 @@ public sealed partial class EHentaiClient
         if (!Enum.IsDefined(period))
             throw new ArgumentOutOfRangeException(nameof(period));
         ArgumentOutOfRangeException.ThrowIfNegative(page);
-        var path = FormattableString.Invariant($"toplist.php?tl={(int) period}&p={page}");
-        return SearchPageAsync(new Uri(GalleryBaseUri, path), token);
+        var uri = RequestEncoding.Query(
+            new Uri(GalleryBaseUri, "toplist.php"),
+            new RankingQuery((int) period, page),
+            EmakiJsonSerializerContext.Default.RankingQuery);
+        return SearchPageAsync(uri, token);
     }
 
     /// <summary>
@@ -88,7 +92,11 @@ public sealed partial class EHentaiClient
         ArgumentNullException.ThrowIfNull(imageHash);
         if (imageHash.Length is not 40 || !imageHash.All(char.IsAsciiHexDigit))
             throw new ArgumentException("Expected a hexadecimal SHA-1 image hash.", nameof(imageHash));
-        return SearchPageAsync(new Uri(GalleryBaseUri, $"?f_shash={imageHash}"), token);
+        var uri = RequestEncoding.Query(
+            GalleryBaseUri,
+            new HashSearchQuery(imageHash),
+            EmakiJsonSerializerContext.Default.HashSearchQuery);
+        return SearchPageAsync(uri, token);
     }
 
     /// <summary>
@@ -107,15 +115,8 @@ public sealed partial class EHentaiClient
         if (fileName.IndexOfAny(['/', '\\', '\r', '\n', '"']) >= 0)
             throw new ArgumentException("Expected a file name without a path.", nameof(fileName));
         var uploadUri = new Uri("https://upld.e-hentai.org/image_lookup.php");
-        using var content = new MultipartFormDataContent();
-        var file = new ReadOnlyMemoryContent(image);
-        file.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        content.Add(file, "sfile", fileName);
-        content.Add(new StringContent("File Search"), "f_sfile");
-        if (similar)
-            content.Add(new StringContent("on"), "fs_similar");
-        if (includeExpunged)
-            content.Add(new StringContent("on"), "fs_exp");
+        var request = new ImageLookupRequest(image, fileName, similar, includeExpunged);
+        using var content = request.ToContent();
 
         using var response = await _apiClient.PostAsync(uploadUri, content, token).ConfigureAwait(false);
         if (response.StatusCode is HttpStatusCode.Found or HttpStatusCode.SeeOther)
