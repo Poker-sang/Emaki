@@ -27,14 +27,14 @@ public sealed partial class EHentaiClient
         var result = new List<GalleryTorrentListing>();
         foreach (var form in list.Descendants("form"))
         {
-            var anchor = form.Descendants("a").FirstOrDefault(a => TorrentHash().IsMatch(a.GetAttributeValue("href", "")));
+            var anchor = form.Descendants("a").FirstOrDefault(a => TorrentHash.IsMatch(a.GetAttributeValue("href", "")));
             if (anchor is null)
                 continue;
             var download = ReadMediaUri(uri, anchor, "href");
             if (download is null || download.UserInfo.Length > 0 || !download.IsDefaultPort ||
                 !(GalleryId.IsGalleryHost(download) || download.IdnHost is "ehtracker.org" or "www.ehtracker.org"))
                 throw new InvalidDataException("Invalid gallery torrent link.");
-            var hash = TorrentHash().Match(download.AbsolutePath).Groups[1].Value;
+            var hash = TorrentHash.Match(download.AbsolutePath).Groups[1].Value;
             var cells = form.Descendants("td").ToArray();
             string? Field(string label)
             {
@@ -186,7 +186,7 @@ public sealed partial class EHentaiClient
             if (lines.Length < 5 || SiteText(lines[0]) is not { } description)
                 continue;
             var onclick = lines[0].Descendants("a").FirstOrDefault()?.GetAttributeValue("onclick", "");
-            var match = onclick is null ? null : HathResolution().Match(onclick);
+            var match = onclick is null ? null : HathResolution.Match(onclick);
             hath.Add(new HathArchiveOption(
                 description,
                 match?.Success is true ? match.Groups[1].Value : null,
@@ -197,7 +197,7 @@ public sealed partial class EHentaiClient
             || s?.Contains(" Credits", StringComparison.OrdinalIgnoreCase) is true);
         long? Balance(string unit)
         {
-            var match = ArchiveBalance().Matches(wallet ?? "")
+            var match = ArchiveBalance.Matches(wallet ?? "")
                 .FirstOrDefault(m => m.Groups[2].Value.Equals(unit, StringComparison.OrdinalIgnoreCase));
             return long.TryParse(match?.Groups[1].Value, NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var value)
                 ? value : null;
@@ -239,11 +239,11 @@ public sealed partial class EHentaiClient
     }
 
     [GeneratedRegex(@"(?:^|/)([a-fA-F0-9]{40})\.torrent(?:$|[?#])")]
-    private static partial Regex TorrentHash();
+    private static partial Regex TorrentHash { get; }
 
     [GeneratedRegex("""\(\s*['"](\w+)['"]\s*\)""")]
-    private static partial Regex HathResolution();
+    private static partial Regex HathResolution { get; }
 
     [GeneratedRegex(@"([\d,]+)\s+(GP|Credits)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ArchiveBalance();
+    private static partial Regex ArchiveBalance { get; }
 }

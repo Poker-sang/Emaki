@@ -162,13 +162,13 @@ public sealed partial class EHentaiClient
         // Modern tiles put the background inside the link. Older small thumbnails wrap the link.
         var tile = anchor.SelectSingleNode(".//div[@style]") ?? anchor.ParentNode;
         var style = HtmlEntity.DeEntitize(tile.GetAttributeValue("style", ""));
-        var background = ThumbnailBackground().Match(style);
+        var background = ThumbnailBackground.Match(style);
         var imageUri = background.Success ? ResolveMediaUri(gridUri, background.Groups["url"].Value.Trim()) : null;
         var (width, height) = ReadImageDimensions(image, style);
         Rectangle? crop = null;
         if (imageUri is not null && width > 0 && height > 0)
         {
-            var position = ThumbnailPosition().Match(style, background.Index + background.Length);
+            var position = ThumbnailPosition.Match(style, background.Index + background.Length);
             if (position.Success && int.TryParse(position.Groups["x"].ValueSpan, out var x)
                 && int.TryParse(position.Groups["y"].ValueSpan, out var y))
                 crop = new Rectangle(x, y, width, height);
@@ -180,7 +180,7 @@ public sealed partial class EHentaiClient
             ?? image?.Attributes["title"]?.Value
             ?? anchor.Attributes["title"]?.Value
             ?? image?.Attributes["alt"]?.Value;
-        var name = caption is null ? null : ThumbnailCaption().Replace(HtmlEntity.DeEntitize(caption).Trim(), "");
+        var name = caption is null ? null : ThumbnailCaption.Replace(HtmlEntity.DeEntitize(caption).Trim(), "");
         return new GalleryThumbnail
         {
             PageIndex = number - 1,
@@ -264,7 +264,7 @@ public sealed partial class EHentaiClient
 
         var uploadFileName = ReadUploadFileName(document);
         var controls = document.GetElementbyId("i6");
-        var reload = ReloadCommand().Match(HtmlEntity.DeEntitize(document.GetElementbyId("loadfail")?.GetAttributeValue("onclick", "") ?? ""));
+        var reload = ReloadCommand.Match(HtmlEntity.DeEntitize(document.GetElementbyId("loadfail")?.GetAttributeValue("onclick", "") ?? ""));
         return new ReaderPage
         {
             Gid = gid,
@@ -294,7 +294,7 @@ public sealed partial class EHentaiClient
         pageToken = "";
         if (!GalleryId.IsGalleryHost(uri))
             return false;
-        var match = ReaderPath().Match(uri.AbsolutePath);
+        var match = ReaderPath.Match(uri.AbsolutePath);
         if (!match.Success
             || !long.TryParse(match.Groups[2].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out gid)
             || !int.TryParse(match.Groups[3].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out pageNumber))
@@ -314,7 +314,7 @@ public sealed partial class EHentaiClient
     {
         var width = image?.GetAttributeValue("width", -1) ?? -1;
         var height = image?.GetAttributeValue("height", -1) ?? -1;
-        foreach (Match dimension in ImageDimensions().Matches(style))
+        foreach (Match dimension in ImageDimensions.Matches(style))
         {
             var value = ParseDimension(dimension.Groups[2].Value);
             if (dimension.Groups[1].Value.Equals("width", StringComparison.OrdinalIgnoreCase))
@@ -351,7 +351,7 @@ public sealed partial class EHentaiClient
             if (uri.AbsolutePath is not "/fullimg.php" && uri.Segments is not ["/", "fullimg/", _, ..])
                 continue;
 
-            var dimensions = OriginalDimensions().Match(HtmlEntity.DeEntitize(anchor.InnerText));
+            var dimensions = OriginalDimensions.Match(HtmlEntity.DeEntitize(anchor.InnerText));
             return new ReaderImage
             {
                 Uri = uri,
@@ -370,7 +370,7 @@ public sealed partial class EHentaiClient
         {
             foreach (var caption in captions)
             {
-                var match = ReaderCaption().Match(HtmlEntity.DeEntitize(caption.InnerText).Trim());
+                var match = ReaderCaption.Match(HtmlEntity.DeEntitize(caption.InnerText).Trim());
                 if (match.Success && GetImageFileName(match.Groups[1].Value) is { } name)
                     return name;
             }
@@ -393,26 +393,26 @@ public sealed partial class EHentaiClient
         int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var dimension) ? dimension : -1;
 
     [GeneratedRegex(@"\A/s/([a-fA-F0-9]{10})/([0-9]+)-([0-9]+)\z", RegexOptions.CultureInvariant)]
-    private static partial Regex ReaderPath();
+    private static partial Regex ReaderPath { get; }
 
     [GeneratedRegex(@"(?:^|;)\s*(width|height)\s*:\s*(\d+)px", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ImageDimensions();
+    private static partial Regex ImageDimensions { get; }
 
     [GeneratedRegex("""\burl\(\s*(?:"(?<url>[^"]+)"|'(?<url>[^']+)'|(?<url>[^)'"]+))\s*\)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ThumbnailBackground();
+    private static partial Regex ThumbnailBackground { get; }
 
     [GeneratedRegex(@"\G\s+-?(?<x>[0-9]+)(?:px)?\s+-?(?<y>[0-9]+)(?:px)?(?=\s|;|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ThumbnailPosition();
+    private static partial Regex ThumbnailPosition { get; }
 
     [GeneratedRegex(@"^Page\s+[0-9]+:\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ThumbnailCaption();
+    private static partial Regex ThumbnailCaption { get; }
 
     [GeneratedRegex(@"(\d+)\s*[x×]\s*(\d+)", RegexOptions.CultureInvariant)]
-    private static partial Regex OriginalDimensions();
+    private static partial Regex OriginalDimensions { get; }
 
     [GeneratedRegex(@"\A(.+?)\s+::\s+[0-9]+\s*[x×]\s*[0-9]+\s+::", RegexOptions.CultureInvariant)]
-    private static partial Regex ReaderCaption();
+    private static partial Regex ReaderCaption { get; }
 
     [GeneratedRegex("""^\s*(?:return\s+)?nl\s*\(\s*(?<quote>['"])(?<key>[^'"]+)\k<quote>\s*\)\s*;?\s*$""", RegexOptions.CultureInvariant)]
-    private static partial Regex ReloadCommand();
+    private static partial Regex ReloadCommand { get; }
 }

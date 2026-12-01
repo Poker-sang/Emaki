@@ -22,17 +22,17 @@ public sealed partial class GalleryApiSession
         foreach (var script in document.DocumentNode.Descendants("script"))
         {
             var source = script.InnerText;
-            if (UserIdAssignment().Match(source) is { Success: true } user)
+            if (UserIdAssignment.Match(source) is { Success: true } user)
                 _ = long.TryParse(user.Groups[1].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out userId);
-            if (KeyAssignment().Match(source) is { Success: true } credential)
+            if (KeyAssignment.Match(source) is { Success: true } credential)
                 key = credential.Groups[1].Value;
         }
         return userId > 0 && key is not null ? new(userId, key) : null;
     }
 
     [GeneratedRegex("""\bapiuid\s*=\s*['"]?(\d+)\b""")]
-    private static partial Regex UserIdAssignment();
+    private static partial Regex UserIdAssignment { get; }
 
     [GeneratedRegex("""\bapikey\s*=\s*['"]([a-zA-Z0-9_-]+)['"]""")]
-    private static partial Regex KeyAssignment();
+    private static partial Regex KeyAssignment { get; }
 }

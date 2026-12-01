@@ -164,12 +164,12 @@ public sealed partial class EHentaiClient
         var buy = exchange.GetElementbyId("buyform") ?? throw new InvalidDataException("The GP exchange page is missing.");
         var sell = exchange.GetElementbyId("sellform") ?? throw new InvalidDataException("The GP exchange page is missing.");
         return new AccountBalance(Balance(buy, "Credits"), Balance(sell, "GP"),
-            ParseSiteAmount(HathBalancePattern().Match(AccountText(hath.DocumentNode)).Groups[1].Value));
+            ParseSiteAmount(HathBalancePattern.Match(AccountText(hath.DocumentNode)).Groups[1].Value));
 
         static decimal? Balance(HtmlNode form, string unit)
         {
             var info = form.ParentNode.SelectSingleNode("following-sibling::*[1]");
-            var match = BalancePattern().Matches(info is null ? "" : AccountText(info))
+            var match = BalancePattern.Matches(info is null ? "" : AccountText(info))
                 .FirstOrDefault(m => m.Groups[2].Value.Equals(unit, StringComparison.OrdinalIgnoreCase));
             return match is null ? null : ParseSiteAmount(match.Groups[1].Value);
         }
@@ -207,8 +207,8 @@ public sealed partial class EHentaiClient
     }
 
     [GeneratedRegex(@"([\d,.]+[kKmM]?)\s*(Credits|GP)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex BalancePattern();
+    private static partial Regex BalancePattern { get; }
 
     [GeneratedRegex(@"You currently have\s+([\d,.]+)\s+Hath", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex HathBalancePattern();
+    private static partial Regex HathBalancePattern { get; }
 }

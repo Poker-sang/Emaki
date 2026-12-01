@@ -49,7 +49,7 @@ public sealed partial class EHentaiClient
         {
             if (ParseLinkedGallery(uri, anchor) is not { } version)
                 continue;
-            var date = VersionTimestamp().Match(SiteText(anchor.NextSibling) ?? "");
+            var date = VersionTimestamp.Match(SiteText(anchor.NextSibling) ?? "");
             newer.Add(new GalleryVersion(
                 version,
                 SiteText(anchor) ?? "",
@@ -240,7 +240,7 @@ public sealed partial class EHentaiClient
         var header = Part("c3");
         var author = header?.Descendants("a").FirstOrDefault(a => SiteText(a) is not null);
         var profile = header?.Descendants("a").Select(a => a.GetAttributeValue("href", ""))
-            .Select(link => CommentUserId().Match(link)).FirstOrDefault(match => match.Success);
+            .Select(link => CommentUserId.Match(link)).FirstOrDefault(match => match.Success);
         var controls = Part("c4")?.Descendants("a").ToArray() ?? [];
         var selected = controls.FirstOrDefault(a => a.GetAttributeValue("style", "").Replace(" ", "")
             .Contains("color:blue", StringComparison.OrdinalIgnoreCase));
@@ -263,14 +263,14 @@ public sealed partial class EHentaiClient
     }
 
     private static DateTime? ReadCommentDate(string? text) =>
-        text is not null && CommentTimestamp().Match(text) is { Success: true } match &&
+        text is not null && CommentTimestamp.Match(text) is { Success: true } match &&
         DateTime.TryParseExact(match.Value, "d MMMM yyyy, HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date : null;
 
     private static Uri? ReadGalleryPopup(HtmlDocument document, Uri gallery, string expectedPath)
     {
         foreach (var anchor in document.GetElementbyId("gd5")?.Descendants("a") ?? [])
         {
-            var candidates = PopupUrl().Matches(anchor.GetAttributeValue("onclick", "")).Select(m => m.Groups[1].Value)
+            var candidates = PopupUrl.Matches(anchor.GetAttributeValue("onclick", "")).Select(m => m.Groups[1].Value)
                 .Prepend(anchor.GetAttributeValue("href", ""));
             foreach (var candidate in candidates)
                 if (Uri.TryCreate(gallery, HtmlEntity.DeEntitize(candidate), out var uri)
@@ -281,14 +281,14 @@ public sealed partial class EHentaiClient
     }
 
     [GeneratedRegex(@"[?&]showuser=(\d+)")]
-    private static partial Regex CommentUserId();
+    private static partial Regex CommentUserId { get; }
 
     [GeneratedRegex(@"\b\d{1,2} [A-Za-z]+ \d{4}, \d{2}:\d{2}\b")]
-    private static partial Regex CommentTimestamp();
+    private static partial Regex CommentTimestamp { get; }
 
     [GeneratedRegex(@"\badded (\d{4}-\d{2}-\d{2} \d{2}:\d{2})\b")]
-    private static partial Regex VersionTimestamp();
+    private static partial Regex VersionTimestamp { get; }
 
     [GeneratedRegex("""['"]([^'"]+)['"]""")]
-    private static partial Regex PopupUrl();
+    private static partial Regex PopupUrl { get; }
 }
