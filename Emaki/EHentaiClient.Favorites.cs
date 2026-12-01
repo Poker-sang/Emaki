@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using HtmlAgilityPack;
@@ -16,41 +16,14 @@ public sealed partial class EHentaiClient : IPostFavoriteService
     /// Gets membership in the signed-in user's favorites.
     /// </summary>
     public async Task<bool> GetFavoriteAsync(GalleryId id, CancellationToken token = default) =>
-        (await GetFavoriteFormAsync(GetFavoriteUri(id), token).ConfigureAwait(false)).IsFavorite;
+        (await GetFavoriteEntryAsync(id, token).ConfigureAwait(false)).IsFavorite;
 
     /// <summary>
-    /// Updates membership and returns the favorite state confirmed by E-Hentai.
+    /// Gets the gallery's membership, selected folder and note.
     /// </summary>
-    public async Task<bool> PostFavoriteAsync(string id, bool favorite, CancellationToken token = default)
+    public async Task<GalleryFavorite> GetFavoriteEntryAsync(GalleryId id, CancellationToken token = default)
     {
-        var uri = GetFavoriteUri(GalleryId.Parse(id));
-        var form = await GetFavoriteFormAsync(uri, token).ConfigureAwait(false);
-        if (form.IsFavorite == favorite)
-            return favorite;
-
-        using var content = new FormUrlEncodedContent(new Dictionary<string, string>
-        {
-            ["favcat"] = favorite ? form.Category : "favdel",
-            ["favnote"] = form.Note,
-            ["apply"] = favorite ? "Add to Favorites" : "Apply Changes",
-            ["update"] = "1"
-        });
-        using var response = await _apiClient.PostAsync(uri, content, token).ConfigureAwait(false);
-        _ = response.EnsureSuccessStatusCode();
-        return (await GetFavoriteFormAsync(uri, token).ConfigureAwait(false)).IsFavorite;
-    }
-
-    private static Uri GetFavoriteUri(GalleryId id)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id.Gid);
-        return new Uri(GalleryBaseUri, FormattableString.Invariant($"gallerypopups.php?gid={id.Gid}&t={id.Token}&act=addfav"));
-    }
-
-    private async Task<(bool IsFavorite, string Category, string Note)> GetFavoriteFormAsync(Uri uri, CancellationToken token)
-    {
-        var document = await GetDocumentAsync(uri, token).ConfigureAwait(false);
-        if (document.DocumentNode.SelectSingleNode("//input[@type='password']") is not null)
-            throw new UnauthorizedAccessException("An authenticated E-Hentai session is required to access favorites.");
+        var document = await GetDocumentAsync(GetFavoriteUri(id), token).ConfigureAwait(false);
         if (document.GetElementbyId("galpop") is not { } form)
             throw new InvalidDataException("The favorites form is missing.");
 
@@ -68,6 +41,116 @@ public sealed partial class EHentaiClient : IPostFavoriteService
             throw new InvalidDataException("The favorites form selected an unknown folder.");
         var note = form.SelectSingleNode(".//textarea[@name='favnote']")
             ?? throw new InvalidDataException("The favorites form is missing its note.");
-        return (isFavorite, selected ?? "0", HtmlEntity.DeEntitize(note.InnerText));
+        return new GalleryFavorite(isFavorite, selected is null ? 0 : selected[0] - '0', HtmlEntity.DeEntitize(note.InnerText));
+    }
+
+    /// <summary>
+    /// Updates membership and returns the state confirmed by E-Hentai.
+    /// </summary>
+    public async Task<bool> PostFavoriteAsync(string id, bool favorite, CancellationToken token = default)
+    {
+        var gallery = GalleryId.Parse(id);
+        var current = await GetFavoriteEntryAsync(gallery, token).ConfigureAwait(false);
+        if (current.IsFavorite == favorite)
+            return favorite;
+        var updated = await WriteFavoriteAsync(gallery, favorite ? current.Folder : null, current.Note, token).ConfigureAwait(false);
+        return updated.IsFavorite;
+    }
+
+    /// <summary>
+    /// Saves the gallery in a folder and reads the resulting entry. A null note preserves its current text.
+    /// </summary>
+    public async Task<GalleryFavorite> SetFavoriteEntryAsync(
+        GalleryId id,
+        int folder,
+        string? note = null,
+        CancellationToken token = default)
+    {
+        if (folder is < 0 or > 9)
+            throw new ArgumentOutOfRangeException(nameof(folder));
+        var current = await GetFavoriteEntryAsync(id, token).ConfigureAwait(false);
+        note ??= current.Note;
+        return current.IsFavorite && current.Folder == folder && current.Note == note
+            ? current
+            : await WriteFavoriteAsync(id, folder, note, token).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Removes the gallery from favorites and reads the confirmed membership.
+    /// </summary>
+    public async Task<GalleryFavorite> RemoveFavoriteEntryAsync(GalleryId id, CancellationToken token = default)
+    {
+        var current = await GetFavoriteEntryAsync(id, token).ConfigureAwait(false);
+        return current.IsFavorite
+            ? await WriteFavoriteAsync(id, null, current.Note, token).ConfigureAwait(false)
+            : current;
+    }
+
+    private async Task<GalleryFavorite> WriteFavoriteAsync(GalleryId id, int? folder, string note, CancellationToken token)
+    {
+        _ = await PostSiteFormAsync(GetFavoriteUri(id), new Dictionary<string, string>
+        {
+            ["favcat"] = folder?.ToString(CultureInfo.InvariantCulture) ?? "favdel",
+            ["favnote"] = note,
+            ["apply"] = folder.HasValue ? "Add to Favorites" : "Apply Changes",
+            ["update"] = "1"
+        }, token).ConfigureAwait(false);
+        return await GetFavoriteEntryAsync(id, token).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Reads the names and gallery counts of the ten user-defined favorite folders.
+    /// </summary>
+    public async Task<IReadOnlyList<FavoriteFolder>> GetFavoriteFoldersAsync(CancellationToken token = default)
+    {
+        var document = await GetDocumentAsync(new Uri(GalleryBaseUri, "favorites.php"), token).ConfigureAwait(false);
+        var boxes = document.DocumentNode.Descendants("div")
+            .Where(node => node.HasClass("fp") && node.ParentNode.HasClass("nosel"))
+            .ToArray();
+        // The last box, when present, is the aggregate link for all favorites.
+        if (boxes.Length is not (10 or 11))
+            throw new InvalidDataException("The favorites page is missing its ten folder counters.");
+        var folders = new FavoriteFolder[10];
+        for (var index = 0; index < folders.Length; ++index)
+        {
+            var fields = boxes[index].Elements("div").ToArray();
+            if (fields.Length < 2 || !int.TryParse(HtmlEntity.DeEntitize(fields[0].InnerText).Trim(),
+                    NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var count))
+                throw new InvalidDataException("The favorites page returned an invalid folder counter.");
+            folders[index] = new FavoriteFolder(index, HtmlEntity.DeEntitize(fields[^1].InnerText).Trim(), count);
+        }
+        return folders;
+    }
+
+    /// <summary>
+    /// Changes the site's favorites sorting preference and returns the selected order.
+    /// </summary>
+    public async Task<FavoriteSortOrder> SetFavoriteSortAsync(FavoriteSortOrder sort, CancellationToken token = default)
+    {
+        var option = sort switch
+        {
+            FavoriteSortOrder.FavoritedTime => "fs_f",
+            FavoriteSortOrder.PublishedTime => "fs_p",
+            _ => throw new ArgumentOutOfRangeException(nameof(sort))
+        };
+        var document = await GetDocumentAsync(new Uri(GalleryBaseUri, $"favorites.php?inline_set={option}"), token).ConfigureAwait(false);
+        return ReadFavoriteSort(document) ?? throw new InvalidDataException("The favorites page omitted its selected sort order.");
+    }
+
+    private static FavoriteSortOrder? ReadFavoriteSort(HtmlDocument document) =>
+        document.DocumentNode.Descendants().FirstOrDefault(node => node.HasClass("searchnav"))
+            ?.Descendants("option").Where(node => node.Attributes.Contains("selected"))
+            .Select(node => HtmlEntity.DeEntitize(node.InnerText).Trim())
+            .Select(text => text switch
+            {
+                "Published Time" => FavoriteSortOrder.PublishedTime,
+                "Favorited Time" => FavoriteSortOrder.FavoritedTime,
+                _ => (FavoriteSortOrder?) null
+            }).FirstOrDefault(sort => sort.HasValue);
+
+    private static Uri GetFavoriteUri(GalleryId id)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id.Gid);
+        return new Uri(GalleryBaseUri, FormattableString.Invariant($"gallerypopups.php?gid={id.Gid}&t={id.Token}&act=addfav"));
     }
 }

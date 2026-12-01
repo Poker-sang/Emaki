@@ -23,6 +23,25 @@ public sealed class GalleryModelTests
         """;
 
     [TestMethod]
+    public void VersionReferencesSurviveGalleryHistorySerialization()
+    {
+        const string metadata = """
+            {
+                "gid":42, "token":"0123456789", "title":"Gallery", "filecount":1,
+                "parent_gid":"40", "parent_key":"0000000040",
+                "first_gid":20, "first_key":"0000000020",
+                "current_gid":"45", "current_key":"0000000045"
+            }
+            """;
+        var gallery = Gallery.Deserialize(Gallery.Deserialize(metadata).Serialize());
+
+        Assert.AreEqual(new GalleryId(40, "0000000040"), gallery.ParentVersion);
+        Assert.AreEqual(new GalleryId(20, "0000000020"), gallery.FirstVersion);
+        Assert.AreEqual(new Uri("https://e-hentai.org/g/45/0000000045/"), gallery.CurrentVersion?.WebsiteUri);
+        Assert.IsNull(Gallery.Deserialize(Metadata).ParentVersion);
+    }
+
+    [TestMethod]
     public void MapsGdataToMisakiAndPreservesTorrentMetadata()
     {
         var gallery = Gallery.Deserialize(Metadata);

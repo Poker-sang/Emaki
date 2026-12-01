@@ -1,6 +1,6 @@
 # Emaki · 絵巻
 
-Emaki 是面向 .NET 11 的 E-Hentai 公开站客户端。名字取自日语「絵巻」（绘卷）。项目提供强类型的 C# API，并实现 Misaki 2.0 的作品、按页读取和下载客户端接口。
+Emaki 是面向 .NET 11 的 E-Hentai 公开站 C# 客户端，名字取自日语「絵巻」（绘卷）。`EHentaiClient` 提供网站原生 API，也实现了 Misaki 的作品、按页读取、下载客户端和收藏接口。
 
 ## 读取图库
 
@@ -8,23 +8,54 @@ Emaki 是面向 .NET 11 的 E-Hentai 公开站客户端。名字取自日语「�
 
 ```csharp
 using Emaki;
-using Misaki;
 
 using var client = new EHentaiClient();
 var gallery = await client.GetGalleryAsync(GalleryId.Parse(args[0]));
 Console.WriteLine($"{gallery.Title} ({gallery.PageCount})");
 
-var page = await client.GetPageAsync(gallery, 0);
-var display = (FileSource) page.Display;
-using var stream = await client.GetImageDownloadClient().GetStreamAsync(display.Uri);
-// 在这里读取图片流。page.Original 包含站点为当前会话提供的原图信息。
+var page = await client.GetReaderPageAsync(gallery, 0);
+var image = page.Original ?? page.Display;
+using var stream = await client.OpenImageAsync(image);
 ```
 
-- `SearchAsync(keyword)` 按网站顺序异步枚举图库，支持标签表达式，按需跟随下一页游标。
-- `GetGalleriesAsync(ids)` 通过 `gdata` 分批读取元数据，每批最多 25 本，返回顺序与传入的 ID 一致。
-- `GetPageLinksAsync(gallery)` 按顺序枚举阅读页链接，按需加载索引。持有阅读页地址时可直接调用 `GetPageAsync(gallery, uri)`。
-- `ResolveGalleryIdAsync(pageUri)` 通过 `gtoken` 将形如 `/s/{key}/{gid}-{page}` 的阅读页地址转换为图库标识。
-- 以上异步接口均接受 `CancellationToken`。可以向构造函数传入调用方管理的两个 `HttpClient`，分别配置站点与 API 请求、图片下载所需的代理或会话；使用会话时请将 Cookie 限定在对应域名下。
+- 已有阅读页 URL 时，可直接调用 `GetReaderPageAsync(uri)`。显示图加载失败且 `page.ReloadKey` 有值时，`ReloadReaderPageAsync(page)` 使用网站的换源参数获取新的阅读页。`GetPageLinksAsync(gallery)` 可按顺序枚举阅读页地址。
+- 构建选页网格时，`GetThumbnailsAsync(gallery)` 按需枚举每页预览，`GetThumbnailAsync(gallery, pageIndex)` 直接跳到指定页。`ImageUri` 指向独立缩略图或拼图，有 `Crop` 时按其像素坐标裁切。预览和阅读复用同一份索引缓存。
+- `GetGalleriesAsync(ids)` 和 `ResolveGalleryIdsAsync(pageUris)` 对应公开 JSON API 的 `gdata` 和 `gtoken`。两者各自将请求分批，按输入顺序返回，保留重复项。`Gallery.ParentVersion`、`FirstVersion` 和 `CurrentVersion` 可用于追踪画廊更新。
+- 可通过 `new EHentaiClient(cookies)` 传入按域名限定的 `CookieContainer`，或通过 `LoginAsync` 建立论坛登录会话。需要单独配置代理或传输时，向构造函数传入调用方管理的站点和媒体 `HttpClient`。网络操作均接受 `CancellationToken`。
+
+## 搜索与收藏
+
+`SearchAsync` 提供跨页异步枚举，`SearchPageAsync` 返回一页图库和站点提供的上下页链接。以下示例读取至少 20 页的 Non-H 画集，并在需要时翻到下一页。
+
+```csharp
+var options = new GallerySearchOptions
+{
+    Keyword = "artbook",
+    IncludedCategories = GalleryCategories.NonH,
+    MinimumPages = 20
+};
+var first = await client.SearchPageAsync(options);
+if (first.NextPage is { } next)
+{
+    var second = await client.SearchPageAsync(next);
+    Console.WriteLine(second.Galleries.Count);
+}
+```
+
+`GalleryList` 可指定首页、热门、关注或收藏。`GallerySearchOptions` 提供标签、语言、分类、页数、最低评分、日期和游标等筛选条件。`GetRanklistAsync` 读取日榜、月榜、年榜或总榜。`LookupImageAsync` 可上传图片进行反向搜索，也可直接用阅读页的 `ImageHash` 查找含相同文件的画廊。
+
+`GetFavoriteFoldersAsync` 返回收藏夹名称和数量。将 `List` 设为 `GalleryList.Favorites`，并指定 `FavoriteFolder`（0 到 9），即可读取其中的画廊。`GetFavoriteEntryAsync` 读取单个画廊的收藏夹和备注，`SetFavoriteEntryAsync` 支持移动和修改备注，`RemoveFavoriteEntryAsync` 移除收藏。
+
+## 画廊与账户
+
+| 功能 | 原生入口 |
+|---|---|
+| 画廊详情 | `GetGalleryDetailsAsync` 读取属性、标签投票状态、评论及种子和归档入口。传入 `allComments: true` 可读取全部评论。 |
+| 评分、标签与评论 | `RateGalleryAsync`、`VoteTagAsync`、`VoteCommentAsync` 使用详情页返回的 `ApiSession`。评分以半星为单位，范围 1 到 10。`SuggestTagsAsync` 查询标签建议，`PostCommentAsync` 和 `EditCommentAsync` 写入评论。 |
+| 种子和归档 | `GetTorrentsAsync` 返回种子链接、磁力链接和做种信息。`GetArchiveAsync` 读取归档选项、价格和准备状态。`UnlockArchiveAsync` 按站点报价提交下载请求，`GetArchiveDownloadUriAsync` 解析就绪的下载链接。`CancelArchiveAsync` 取消会话，`RequestHathDownloadAsync` 提交 H@H 下载。 |
+| 访问统计 | `GetGalleryStatsAsync` 读取访问量、点击量及账户可见的排名。 |
+| 我的标签 | `GetUserTagSetAsync`、`UpdateUserTagSetAsync` 管理标签集，`AddUserTagAsync`、`UpdateUserTagAsync`、`RemoveUserTagAsync` 管理关注、隐藏、权重和颜色。 |
+| 账户 | `GetForumProfileAsync`、`GetSiteSettingsAsync`、`CreateSiteProfileAsync` 读取论坛资料和站点偏好、创建配置档。`GetImageQuotaAsync`、`GetAccountBalanceAsync` 和 `GetDawnEventAsync` 分别读取配额、余额和黎明事件。`ResetImageQuotaAsync` 按站点规则消耗 GP 以重置配额。 |
 
 ## 接入 Misaki
 

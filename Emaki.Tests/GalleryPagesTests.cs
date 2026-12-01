@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Misaki;
 
@@ -14,6 +15,76 @@ namespace Emaki.Tests;
 [TestClass]
 public sealed class GalleryPagesTests
 {
+    [TestMethod]
+    public async Task NativeReaderRetainsMetadataAndUsesTheCurrentReloadKey()
+    {
+        var requests = 0;
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            var uri = request.RequestUri!;
+            var query = HttpUtility.ParseQueryString(uri.Query);
+            Assert.AreEqual("e-hentai.org", uri.Host);
+            Assert.AreEqual("/s/aaaaaaaaaa/42-1", uri.AbsolutePath);
+            Assert.AreEqual("on", query["view"]);
+            Assert.AreEqual(requests++ is 0 ? "previous" : "alternate+A&B", query["nl"]);
+            Assert.HasCount(1, query.GetValues("nl")!);
+            var html = $"""
+                <img id="img" src="https://images.example/file-{requests}.webp" width="100" height="120">
+                <div id="i2"><div>Navigation only</div></div>
+                <div id="i4"><div>Sample.gif :: 200 x 240 :: 300 KiB</div></div>
+                <div id="i6">
+                    <a href="/?f_shash=0123456789abcdef">Find similar</a>
+                    <a href="/fullimg/42/1/example/sample">Download original 200 x 240 image</a>
+                    <a id="loadfail" onclick="return nl('alternate+A&amp;B');">Reload</a>
+                </div>
+                """;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(html)
+            });
+        }));
+        using var client = new EHentaiClient(http, http);
+        var uri = new Uri("https://e-hentai.org/s/aaaaaaaaaa/42-1?view=on&nl=previous");
+
+        var first = await client.GetReaderPageAsync(uri);
+        Assert.AreEqual(uri, first.Uri);
+        Assert.AreEqual(42L, first.Gid);
+        Assert.AreEqual(0, first.PageIndex);
+        Assert.AreEqual("Sample.gif", first.UploadFileName);
+        Assert.AreEqual("0123456789abcdef", first.ImageHash);
+        Assert.AreEqual("alternate+A&B", first.ReloadKey);
+        Assert.AreEqual("file-1.webp", first.Display.FileName);
+        Assert.AreEqual(100, first.Display.Width);
+        Assert.AreEqual("Sample.gif", first.Original!.FileName);
+        Assert.AreEqual(240, first.Original.Height);
+
+        var fresh = await client.ReloadReaderPageAsync(first);
+        Assert.AreEqual("file-2.webp", fresh.Display.FileName);
+        Assert.AreEqual(2, requests);
+    }
+
+    [TestMethod]
+    public async Task NativeReaderRejectsForeignLinksAndMissingReloadKeys()
+    {
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            var body = request.RequestUri!.AbsolutePath.StartsWith("/g/", StringComparison.Ordinal)
+                ? """<div id="gdt"><a href="/s/aaaaaaaaaa/42-1"></a></div>"""
+                : """<img id="img" src="/image.gif"><a id="loadfail" onclick="other('value')">Reload</a>""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body)
+            });
+        }));
+        using var client = new EHentaiClient(http, http);
+
+        var page = await client.GetReaderPageAsync(CreateGallery(1), 0);
+        Assert.AreEqual(new Uri("https://e-hentai.org/s/aaaaaaaaaa/42-1"), page.Uri);
+        Assert.IsNull(page.ReloadKey);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => client.ReloadReaderPageAsync(page));
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => client.GetReaderPageAsync(new Uri("https://example.org/s/aaaaaaaaaa/42-1")));
+    }
+
     private static Gallery CreateGallery(int pageCount) => new()
     {
         Gid = 42,

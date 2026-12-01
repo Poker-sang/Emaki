@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Misaki;
@@ -15,6 +16,69 @@ namespace Emaki.Tests;
 [TestClass]
 public sealed class MetadataTests
 {
+    [TestMethod]
+    public async Task TokenRequestsBatchDistinctReaderLinksAndPreserveRepetitions()
+    {
+        var sizes = new List<int>();
+        using var http = new HttpClient(new StubHandler(async (request, token) =>
+        {
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            Assert.AreEqual("gtoken", json.RootElement.GetProperty("method").GetString());
+            var pages = json.RootElement.GetProperty("pagelist").EnumerateArray().ToArray();
+            sizes.Add(pages.Length);
+            var entries = pages.Select(page => page[0].GetInt64()).Distinct().Reverse().Select(gid => $$"""
+                {"gid":{{gid}},"token":"000000001a"}
+                """);
+            return JsonResponse("{\"tokenlist\":[" + string.Join(',', entries) + "]}");
+        }));
+        using var client = new EHentaiClient(http, http);
+        var uris = Enumerable.Range(1, 25).Select(n => new Uri($"https://e-hentai.org/s/0123456789/{n}-1")).ToList();
+        uris.Insert(1, new Uri("https://e-hentai.org/s/0123456788/1-2"));
+        uris.Add(new Uri("https://e-hentai.org/s/0123456789/1-1?nl=retry"));
+
+        var ids = await client.ResolveGalleryIdsAsync(uris);
+
+        CollectionAssert.AreEqual(new[] { 25, 1 }, sizes);
+        CollectionAssert.AreEqual(new long[] { 1, 1 }.Concat(Enumerable.Range(2, 24).Select(n => (long) n)).Append(1L).ToArray(),
+            ids.Select(id => id.Gid).ToArray());
+        Assert.IsTrue(ids.All(id => id.Token is "000000001a"));
+    }
+
+    [TestMethod]
+    [DataRow("""{"tokenlist":[]}""")]
+    [DataRow("""{"tokenlist":[{"gid":43,"token":"0123456789"}]}""")]
+    [DataRow("""{"tokenlist":[{"gid":42,"error":"File not found"}]}""")]
+    public async Task InvalidGalleryTokenResultsAreReported(string response)
+    {
+        using var http = new HttpClient(new StubHandler((_, _) => Task.FromResult(JsonResponse(response))));
+        using var client = new EHentaiClient(http, http);
+
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
+            client.ResolveGalleryIdsAsync([new Uri("https://e-hentai.org/s/aaaaaaaaaa/42-1")]));
+    }
+
+    [TestMethod]
+    public async Task MetadataAndTokenCallsShareACancellableRequestLimit()
+    {
+        var requests = 0;
+        using var http = new HttpClient(new StubHandler((_, _) =>
+        {
+            ++requests;
+            return Task.FromResult(JsonResponse("""{"tokenlist":[{"gid":42,"token":"0123456789"}]}"""));
+        }));
+        using var client = new EHentaiClient(http, http);
+        var uri = new Uri("https://e-hentai.org/s/aaaaaaaaaa/42-1");
+        for (var i = 0; i < 4; ++i)
+            _ = await client.ResolveGalleryIdAsync(uri);
+
+        using var cancellation = new CancellationTokenSource();
+        var metadata = client.GetGalleryAsync(new GalleryId(42, "0123456789"), cancellation.Token);
+        await cancellation.CancelAsync();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => metadata);
+        Assert.AreEqual(4, requests);
+    }
+
     [TestMethod]
     public async Task BatchDeduplicatesAndPreservesInputOrderAcrossRequests()
     {

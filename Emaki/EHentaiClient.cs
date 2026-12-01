@@ -1,9 +1,15 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using HtmlAgilityPack;
 using Misaki;
+
+[assembly: InternalsVisibleTo("Emaki.Tests")]
 
 namespace Emaki;
 
@@ -19,9 +25,27 @@ public sealed partial class EHentaiClient : IGetArtworkService, IDownloadHttpCli
     private readonly HttpClient _apiClient;
     private readonly HttpClient _imageClient;
     private readonly bool _ownsClients;
+    private readonly CookieContainer? _cookies;
 
-    public EHentaiClient() : this(new HttpClient(), new HttpClient())
+    public EHentaiClient() : this(new CookieContainer())
     {
+    }
+
+    /// <summary>
+    /// Shares a domain-scoped cookie jar between site requests and media downloads.
+    /// </summary>
+    public EHentaiClient(CookieContainer cookies)
+    {
+        ArgumentNullException.ThrowIfNull(cookies);
+        _cookies = cookies;
+        _apiClient = new HttpClient(new HttpClientHandler
+        {
+            CookieContainer = cookies
+        });
+        _imageClient = new HttpClient(new HttpClientHandler
+        {
+            CookieContainer = cookies
+        });
         _ownsClients = true;
         _imageClient.DefaultRequestHeaders.Referrer = GalleryBaseUri;
     }
@@ -41,14 +65,42 @@ public sealed partial class EHentaiClient : IGetArtworkService, IDownloadHttpCli
 
     public HttpClient GetImageDownloadClient() => _imageClient;
 
+    /// <summary>
+    /// Opens a display image or original file with the media client's session.
+    /// The caller owns the returned stream.
+    /// </summary>
+    public Task<Stream> OpenImageAsync(ReaderImage image, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        return _imageClient.GetStreamAsync(image.Uri, token);
+    }
+
     async Task<IArtworkInfo> IGetArtworkService.GetArtworkAsync(string id, CancellationToken token) =>
         await GetGalleryAsync(GalleryId.Parse(id), token).ConfigureAwait(false);
 
     private async Task<HtmlDocument> GetDocumentAsync(Uri uri, CancellationToken token)
     {
-        var html = await _apiClient.GetStringAsync(uri, token).ConfigureAwait(false);
+        using var response = await _apiClient.GetAsync(uri, token).ConfigureAwait(false);
+        return await ReadSiteDocumentAsync(response, token).ConfigureAwait(false);
+    }
+
+    private async Task<HtmlDocument> PostSiteFormAsync(Uri uri, Dictionary<string, string> fields, CancellationToken token)
+    {
+        using var content = new FormUrlEncodedContent(fields);
+        using var response = await _apiClient.PostAsync(uri, content, token).ConfigureAwait(false);
+        return await ReadSiteDocumentAsync(response, token).ConfigureAwait(false);
+    }
+
+    private static async Task<HtmlDocument> ReadSiteDocumentAsync(HttpResponseMessage response, CancellationToken token)
+    {
+        _ = response.EnsureSuccessStatusCode();
+        if (response.RequestMessage?.RequestUri is { } location && location.AbsolutePath is "/bounce_login.php")
+            throw new UnauthorizedAccessException("An authenticated E-Hentai session is required.");
+        var html = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
         var document = new HtmlDocument();
         document.LoadHtml(html);
+        if (document.DocumentNode.SelectSingleNode("//input[@type='password']") is not null)
+            throw new UnauthorizedAccessException("An authenticated E-Hentai session is required.");
         return document;
     }
 

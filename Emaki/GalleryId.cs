@@ -20,6 +20,8 @@ public readonly record struct GalleryId
     public long Gid { get; }
     public string Token { get; }
 
+    public Uri WebsiteUri => new(EHentaiClient.GalleryBaseUri, $"g/{this}/");
+
     public override string ToString() => FormattableString.Invariant($"{Gid}/{Token}");
 
     public static GalleryId Parse(string value) => TryParse(value, out var id)

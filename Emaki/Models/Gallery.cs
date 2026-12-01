@@ -58,6 +58,48 @@ public sealed class Gallery : IPagedArtwork, ISerializable
     [JsonPropertyName("tags")]
     public IReadOnlyList<string> TagNames { get; init; } = [];
 
+    [JsonPropertyName("parent_gid")]
+    [JsonInclude]
+    internal long? ParentGid { get; init; }
+
+    [JsonPropertyName("parent_key")]
+    [JsonInclude]
+    internal string? ParentKey { get; init; }
+
+    [JsonPropertyName("first_gid")]
+    [JsonInclude]
+    internal long? FirstGid { get; init; }
+
+    [JsonPropertyName("first_key")]
+    [JsonInclude]
+    internal string? FirstKey { get; init; }
+
+    [JsonPropertyName("current_gid")]
+    [JsonInclude]
+    internal long? CurrentGid { get; init; }
+
+    [JsonPropertyName("current_key")]
+    [JsonInclude]
+    internal string? CurrentKey { get; init; }
+
+    /// <summary>
+    /// The preceding gallery in this version chain, when supplied by the site.
+    /// </summary>
+    [JsonIgnore]
+    public GalleryId? ParentVersion => GetVersion(ParentGid, ParentKey);
+
+    /// <summary>
+    /// The first gallery in this version chain, when supplied by the site.
+    /// </summary>
+    [JsonIgnore]
+    public GalleryId? FirstVersion => GetVersion(FirstGid, FirstKey);
+
+    /// <summary>
+    /// The current gallery in this version chain, when supplied by the site.
+    /// </summary>
+    [JsonIgnore]
+    public GalleryId? CurrentVersion => GetVersion(CurrentGid, CurrentKey);
+
     [JsonIgnore]
     public string Id => FormattableString.Invariant($"{Gid}/{GalleryToken}");
 
@@ -130,4 +172,7 @@ public sealed class Gallery : IPagedArtwork, ISerializable
     public static Gallery Deserialize(string data) =>
         JsonSerializer.Deserialize(data, EmakiJsonSerializerContext.Default.Gallery)
         ?? throw new JsonException("Expected E-Hentai gallery metadata.");
+
+    private static GalleryId? GetVersion(long? gid, string? key) =>
+        gid is > 0 && key is not null && GalleryId.IsValidToken(key) ? new GalleryId(gid.Value, key) : null;
 }

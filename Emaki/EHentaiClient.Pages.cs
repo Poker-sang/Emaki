@@ -1,14 +1,17 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web;
 using HtmlAgilityPack;
 using Misaki;
 
@@ -18,24 +21,39 @@ public sealed partial class EHentaiClient
 {
     // A session's thumbnail layout can vary. Keep its indexes only while the caller retains the gallery.
     private readonly ConditionalWeakTable<Gallery, GalleryIndex> _galleryIndexes = new();
-    private readonly ConcurrentDictionary<(Uri Uri, CancellationToken Token), Lazy<Task<ArtworkPage>>> _readerRequests = new();
+    private readonly ConcurrentDictionary<(Uri Uri, CancellationToken Token), Lazy<Task<ReaderPage>>> _readerRequests = new();
 
     private sealed class GalleryIndex
     {
         internal readonly SemaphoreSlim Gate = new(1);
-        internal readonly Dictionary<int, Uri[]> Grids = [];
+        internal readonly Dictionary<int, GalleryThumbnail[]> Grids = [];
     }
 
     /// <summary>
     /// Resolves the zero-based page requested by the reader.
     /// </summary>
-    public async ValueTask<ArtworkPage> GetPageAsync(Gallery gallery, int pageIndex, CancellationToken token = default)
+    public async ValueTask<ArtworkPage> GetPageAsync(Gallery gallery, int pageIndex, CancellationToken token = default) =>
+        (await GetReaderPageAsync(gallery, pageIndex, token).ConfigureAwait(false)).ToArtworkPage();
+
+    /// <summary>
+    /// Opens a zero-based gallery page and returns the metadata supplied by the E-Hentai reader.
+    /// </summary>
+    public async Task<ReaderPage> GetReaderPageAsync(Gallery gallery, int pageIndex, CancellationToken token = default)
+    {
+        var thumbnail = await GetThumbnailAsync(gallery, pageIndex, token).ConfigureAwait(false);
+        return await GetReaderPageAsync(thumbnail.ReaderUri, token).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Reads the thumbnail at a zero-based gallery index.
+    /// </summary>
+    public async Task<GalleryThumbnail> GetThumbnailAsync(Gallery gallery, int pageIndex, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(gallery);
         ArgumentOutOfRangeException.ThrowIfNegative(pageIndex);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(pageIndex, gallery.PageCount);
-        var (start, links) = await GetGridAsync(gallery, pageIndex, token).ConfigureAwait(false);
-        return await GetPageAsync(gallery, links[pageIndex - start], token).ConfigureAwait(false);
+        var (start, thumbnails) = await GetGridAsync(gallery, pageIndex, token).ConfigureAwait(false);
+        return thumbnails[pageIndex - start];
     }
 
     ValueTask<ArtworkPage> IGetArtworkService.GetPageAsync(IPagedArtwork artwork, int pageIndex, CancellationToken token)
@@ -51,22 +69,31 @@ public sealed partial class EHentaiClient
     /// </summary>
     public async IAsyncEnumerable<Uri> GetPageLinksAsync(Gallery gallery, [EnumeratorCancellation] CancellationToken token = default)
     {
+        await foreach (var thumbnail in GetThumbnailsAsync(gallery, token).ConfigureAwait(false))
+            yield return thumbnail.ReaderUri;
+    }
+
+    /// <summary>
+    /// Enumerates preview tiles in page order and loads each thumbnail index on demand.
+    /// </summary>
+    public async IAsyncEnumerable<GalleryThumbnail> GetThumbnailsAsync(Gallery gallery, [EnumeratorCancellation] CancellationToken token = default)
+    {
         ArgumentNullException.ThrowIfNull(gallery);
         token.ThrowIfCancellationRequested();
         var pageIndex = 0;
         while (pageIndex < gallery.PageCount)
         {
-            var (start, links) = await GetGridAsync(gallery, pageIndex, token).ConfigureAwait(false);
-            for (var offset = pageIndex - start; offset < links.Length; ++offset)
+            var (start, thumbnails) = await GetGridAsync(gallery, pageIndex, token).ConfigureAwait(false);
+            for (var offset = pageIndex - start; offset < thumbnails.Length; ++offset)
             {
                 token.ThrowIfCancellationRequested();
                 ++pageIndex;
-                yield return links[offset];
+                yield return thumbnails[offset];
             }
         }
     }
 
-    private async Task<(int Start, Uri[] Links)> GetGridAsync(Gallery gallery, int pageIndex, CancellationToken token)
+    private async Task<(int Start, GalleryThumbnail[] Thumbnails)> GetGridAsync(Gallery gallery, int pageIndex, CancellationToken token)
     {
         var index = _galleryIndexes.GetValue(gallery, static _ => new GalleryIndex());
         await index.Gate.WaitAsync(token).ConfigureAwait(false);
@@ -79,14 +106,14 @@ public sealed partial class EHentaiClient
             }
             var grid = pageIndex / first.Length;
             var start = grid * first.Length;
-            if (!index.Grids.TryGetValue(grid, out var links))
+            if (!index.Grids.TryGetValue(grid, out var thumbnails))
             {
-                links = await ReadGridAsync(gallery, grid, start, token).ConfigureAwait(false);
-                if (links.Length != Math.Min(first.Length, gallery.PageCount - start))
+                thumbnails = await ReadGridAsync(gallery, grid, start, token).ConfigureAwait(false);
+                if (thumbnails.Length != Math.Min(first.Length, gallery.PageCount - start))
                     throw new InvalidDataException("The thumbnail index returned an incomplete range.");
-                index.Grids.Add(grid, links);
+                index.Grids.Add(grid, thumbnails);
             }
-            return (start, links);
+            return (start, thumbnails);
         }
         catch (InvalidDataException)
         {
@@ -100,28 +127,66 @@ public sealed partial class EHentaiClient
         }
     }
 
-    private async Task<Uri[]> ReadGridAsync(Gallery gallery, int grid, int start, CancellationToken token)
+    private async Task<GalleryThumbnail[]> ReadGridAsync(Gallery gallery, int grid, int start, CancellationToken token)
     {
         var uri = grid is 0 ? gallery.WebsiteUri : new Uri(gallery.WebsiteUri, FormattableString.Invariant($"?p={grid}"));
         var document = await GetDocumentAsync(uri, token).ConfigureAwait(false);
-        var thumbnails = document.GetElementbyId("gdt") ?? throw new InvalidDataException("The gallery thumbnail index is missing.");
-        var links = new List<Uri>();
-        foreach (var anchor in thumbnails.Descendants("a"))
+        var container = document.GetElementbyId("gdt") ?? throw new InvalidDataException("The gallery thumbnail index is missing.");
+        var thumbnails = new List<GalleryThumbnail>();
+        foreach (var anchor in container.Descendants("a"))
         {
             token.ThrowIfCancellationRequested();
             var href = HtmlEntity.DeEntitize(anchor.GetAttributeValue("href", ""));
             if (!Uri.TryCreate(uri, href, out var link))
                 continue;
             var number = ReadPageNumber(gallery, link);
-            if (number is 0 || number == start + links.Count && links.Count > 0)
+            if (number is 0 || number == start + thumbnails.Count && thumbnails.Count > 0)
                 continue;
-            if (number != start + links.Count + 1)
-                throw new InvalidDataException($"The thumbnail index is missing gallery page {start + links.Count + 1}.");
-            links.Add(new Uri(GalleryBaseUri, link.PathAndQuery));
+            if (number != start + thumbnails.Count + 1)
+                throw new InvalidDataException($"The thumbnail index is missing gallery page {start + thumbnails.Count + 1}.");
+            thumbnails.Add(ReadThumbnail(anchor, new Uri(GalleryBaseUri, link.PathAndQuery), uri, number));
         }
-        if (links.Count is 0)
+        if (thumbnails.Count is 0)
             throw new InvalidDataException("The gallery thumbnail index contains no reader links.");
-        return [.. links];
+        return [.. thumbnails];
+    }
+
+    private static GalleryThumbnail ReadThumbnail(HtmlNode anchor, Uri readerUri, Uri gridUri, int number)
+    {
+        var image = anchor.Descendants("img").FirstOrDefault();
+        // Modern tiles put the background inside the link. Older small thumbnails wrap the link.
+        var tile = anchor.SelectSingleNode(".//div[@style]") ?? anchor.ParentNode;
+        var style = HtmlEntity.DeEntitize(tile.GetAttributeValue("style", ""));
+        var background = ThumbnailBackground().Match(style);
+        var imageUri = background.Success ? ResolveMediaUri(gridUri, background.Groups["url"].Value.Trim()) : null;
+        var (width, height) = ReadImageDimensions(image, style);
+        Rectangle? crop = null;
+        if (imageUri is not null && width > 0 && height > 0)
+        {
+            var position = ThumbnailPosition().Match(style, background.Index + background.Length);
+            if (position.Success && int.TryParse(position.Groups["x"].ValueSpan, out var x)
+                && int.TryParse(position.Groups["y"].ValueSpan, out var y))
+                crop = new Rectangle(x, y, width, height);
+        }
+        if (imageUri is null && image is not null)
+            imageUri = ReadMediaUri(gridUri, image, "data-src") ?? ReadMediaUri(gridUri, image, "src");
+
+        var caption = tile.Attributes["title"]?.Value
+            ?? image?.Attributes["title"]?.Value
+            ?? anchor.Attributes["title"]?.Value
+            ?? image?.Attributes["alt"]?.Value;
+        var name = caption is null ? null : ThumbnailCaption().Replace(HtmlEntity.DeEntitize(caption).Trim(), "");
+        return new GalleryThumbnail
+        {
+            PageIndex = number - 1,
+            ReaderUri = readerUri,
+            ImageUri = imageUri,
+            Width = width > 0 ? width : null,
+            Height = height > 0 ? height : null,
+            Crop = crop,
+            UploadFileName = name is null ? null : GetImageFileName(name),
+            OriginalImageHash = tile.Attributes["data-orghash"]?.Value
+        };
     }
 
     /// <summary>
@@ -136,22 +201,54 @@ public sealed partial class EHentaiClient
         if (number <= 0)
             throw new ArgumentException("The reader link must identify a page of the supplied gallery.", nameof(pageUri));
 
-        var readerUri = new Uri(GalleryBaseUri, link.PathAndQuery);
+        return (await GetReaderPageAsync(link, token).ConfigureAwait(false)).ToArtworkPage();
+    }
+
+    /// <summary>
+    /// Opens an E-Hentai reader URL without loading the gallery or its thumbnail indexes.
+    /// </summary>
+    public async Task<ReaderPage> GetReaderPageAsync(Uri pageUri, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(pageUri);
+        if (!TryParsePageUri(pageUri, out var gid, out _, out var pageNumber))
+            throw new ArgumentException("Expected an E-Hentai reader page URL.", nameof(pageUri));
+
+        var readerUri = new Uri(GalleryBaseUri, pageUri.PathAndQuery);
         token.ThrowIfCancellationRequested();
         // Share simultaneous reads with the same cancellation lifetime. Later reads renew expiring image URLs.
         var key = (readerUri, token);
-        var request = _readerRequests.GetOrAdd(key, static (k, client) => new(() => client.ReadImageAsync(k.Uri, k.Token)), this);
+        var request = _readerRequests.GetOrAdd(key, static (k, state) =>
+            new(() => state.Client.ReadReaderPageAsync(k.Uri, state.Gid, state.PageNumber, k.Token)),
+            (Client: this, Gid: gid, PageNumber: pageNumber));
         try
         {
             return await request.Value.ConfigureAwait(false);
         }
         finally
         {
-            _ = _readerRequests.TryRemove(new KeyValuePair<(Uri, CancellationToken), Lazy<Task<ArtworkPage>>>(key, request));
+            _ = _readerRequests.TryRemove(new KeyValuePair<(Uri, CancellationToken), Lazy<Task<ReaderPage>>>(key, request));
         }
     }
 
-    private async Task<ArtworkPage> ReadImageAsync(Uri readerUri, CancellationToken token)
+    /// <summary>
+    /// Uses the page's reload key to request a different display image server.
+    /// </summary>
+    public Task<ReaderPage> ReloadReaderPageAsync(ReaderPage page, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        if (string.IsNullOrEmpty(page.ReloadKey))
+            throw new InvalidOperationException("The reader did not offer an alternate image server.");
+
+        var query = HttpUtility.ParseQueryString(page.Uri.Query);
+        query["nl"] = page.ReloadKey;
+        var builder = new UriBuilder(page.Uri)
+        {
+            Query = query.ToString()
+        };
+        return GetReaderPageAsync(builder.Uri, token);
+    }
+
+    private async Task<ReaderPage> ReadReaderPageAsync(Uri readerUri, long gid, int pageNumber, CancellationToken token)
     {
         var document = await GetDocumentAsync(readerUri, token).ConfigureAwait(false);
         var image = document.GetElementbyId("img") ?? throw new InvalidDataException("The reader page contains no image.");
@@ -160,22 +257,28 @@ public sealed partial class EHentaiClient
         if (imageUri.AbsolutePath.EndsWith("/509.gif", StringComparison.OrdinalIgnoreCase))
             throw new HttpRequestException("The E-Hentai image viewing quota has been exceeded.", null, (HttpStatusCode) 509);
 
-        var width = image.GetAttributeValue("width", -1);
-        var height = image.GetAttributeValue("height", -1);
-        foreach (Match dimension in ImageDimensions().Matches(image.GetAttributeValue("style", "")))
-        {
-            var value = ParseDimension(dimension.Groups[2].Value);
-            if (dimension.Groups[1].Value.Equals("width", StringComparison.OrdinalIgnoreCase))
-                width = value;
-            else
-                height = value;
-        }
+        var (width, height) = ReadImageDimensions(image, image.GetAttributeValue("style", ""));
 
-        var display = new FileSource(new ImageSize(width, height), imageUri)
+        var uploadFileName = ReadUploadFileName(document);
+        var controls = document.GetElementbyId("i6");
+        var reload = ReloadCommand().Match(HtmlEntity.DeEntitize(document.GetElementbyId("loadfail")?.GetAttributeValue("onclick", "") ?? ""));
+        return new ReaderPage
         {
-            FileName = GetImageFileName(Uri.UnescapeDataString(imageUri.Segments[^1]))
+            Gid = gid,
+            PageIndex = pageNumber - 1,
+            Uri = readerUri,
+            UploadFileName = uploadFileName,
+            ReloadKey = reload.Success ? reload.Groups["key"].Value : null,
+            ImageHash = ReadImageHash(controls, readerUri),
+            Display = new ReaderImage
+            {
+                Uri = imageUri,
+                Width = width,
+                Height = height,
+                FileName = GetImageFileName(Uri.UnescapeDataString(imageUri.Segments[^1]))
+            },
+            Original = ReadOriginalImage(controls, readerUri, uploadFileName)
         };
-        return new ArtworkPage(display, ReadOriginalImage(document, readerUri));
     }
 
     private static int ReadPageNumber(Gallery gallery, Uri uri) =>
@@ -197,16 +300,45 @@ public sealed partial class EHentaiClient
         return gid > 0 && pageNumber > 0;
     }
 
-    private static Uri? ReadMediaUri(Uri readerUri, HtmlNode node, string attribute)
+    private static Uri? ReadMediaUri(Uri readerUri, HtmlNode node, string attribute) =>
+        ResolveMediaUri(readerUri, HtmlEntity.DeEntitize(node.GetAttributeValue(attribute, "")));
+
+    private static Uri? ResolveMediaUri(Uri baseUri, string value) =>
+        !string.IsNullOrWhiteSpace(value) && Uri.TryCreate(baseUri, value, out var uri)
+            && uri.Scheme is "http" or "https" && uri.UserInfo.Length is 0 ? uri : null;
+
+    private static (int Width, int Height) ReadImageDimensions(HtmlNode? image, string style)
     {
-        var value = HtmlEntity.DeEntitize(node.GetAttributeValue(attribute, ""));
-        return !string.IsNullOrWhiteSpace(value) && Uri.TryCreate(readerUri, value, out var uri)
-            && uri.Scheme is "http" or "https" ? uri : null;
+        var width = image?.GetAttributeValue("width", -1) ?? -1;
+        var height = image?.GetAttributeValue("height", -1) ?? -1;
+        foreach (Match dimension in ImageDimensions().Matches(style))
+        {
+            var value = ParseDimension(dimension.Groups[2].Value);
+            if (dimension.Groups[1].Value.Equals("width", StringComparison.OrdinalIgnoreCase))
+                width = value;
+            else
+                height = value;
+        }
+        return (width, height);
     }
 
-    private static FileSource? ReadOriginalImage(HtmlDocument document, Uri readerUri)
+    private static string? ReadImageHash(HtmlNode? controls, Uri readerUri)
     {
-        if (document.GetElementbyId("i6") is not { } downloadSection)
+        if (controls is null)
+            return null;
+        foreach (var anchor in controls.Descendants("a"))
+        {
+            var uri = ReadMediaUri(readerUri, anchor, "href");
+            if (uri is not null && GalleryId.IsGalleryHost(uri)
+                && HttpUtility.ParseQueryString(uri.Query)["f_shash"] is { Length: > 0 } hash)
+                return hash;
+        }
+        return null;
+    }
+
+    private static ReaderImage? ReadOriginalImage(HtmlNode? downloadSection, Uri readerUri, string? uploadFileName)
+    {
+        if (downloadSection is null)
             return null;
 
         foreach (var anchor in downloadSection.Descendants("a"))
@@ -217,10 +349,12 @@ public sealed partial class EHentaiClient
                 continue;
 
             var dimensions = OriginalDimensions().Match(HtmlEntity.DeEntitize(anchor.InnerText));
-            var size = new ImageSize(ParseDimension(dimensions.Groups[1].Value), ParseDimension(dimensions.Groups[2].Value));
-            return new FileSource(size, uri)
+            return new ReaderImage
             {
-                FileName = GetImageFileName(HtmlEntity.DeEntitize(anchor.GetAttributeValue("download", ""))) ?? ReadUploadFileName(document)
+                Uri = uri,
+                Width = ParseDimension(dimensions.Groups[1].Value),
+                Height = ParseDimension(dimensions.Groups[2].Value),
+                FileName = GetImageFileName(HtmlEntity.DeEntitize(anchor.GetAttributeValue("download", ""))) ?? uploadFileName
             };
         }
         return null;
@@ -229,11 +363,16 @@ public sealed partial class EHentaiClient
     private static string? ReadUploadFileName(HtmlDocument document)
     {
         // Both copies of the reader caption name the upload, even when the CDN serves a converted WebP.
-        var caption = document.DocumentNode.SelectSingleNode("//*[@id='i4']/div[1] | //*[@id='i2']/div[last()]");
-        if (caption is null)
-            return null;
-        var match = ReaderCaption().Match(HtmlEntity.DeEntitize(caption.InnerText).Trim());
-        return match.Success ? GetImageFileName(match.Groups[1].Value) : null;
+        if (document.DocumentNode.SelectNodes("//*[@id='i4']/div[1] | //*[@id='i2']/div[last()]") is { } captions)
+        {
+            foreach (var caption in captions)
+            {
+                var match = ReaderCaption().Match(HtmlEntity.DeEntitize(caption.InnerText).Trim());
+                if (match.Success && GetImageFileName(match.Groups[1].Value) is { } name)
+                    return name;
+            }
+        }
+        return null;
     }
 
     private static string? GetImageFileName(string name)
@@ -256,9 +395,21 @@ public sealed partial class EHentaiClient
     [GeneratedRegex(@"(?:^|;)\s*(width|height)\s*:\s*(\d+)px", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ImageDimensions();
 
+    [GeneratedRegex("""\burl\(\s*(?:"(?<url>[^"]+)"|'(?<url>[^']+)'|(?<url>[^)'"]+))\s*\)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ThumbnailBackground();
+
+    [GeneratedRegex(@"\G\s+-?(?<x>[0-9]+)(?:px)?\s+-?(?<y>[0-9]+)(?:px)?(?=\s|;|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ThumbnailPosition();
+
+    [GeneratedRegex(@"^Page\s+[0-9]+:\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ThumbnailCaption();
+
     [GeneratedRegex(@"(\d+)\s*[x×]\s*(\d+)", RegexOptions.CultureInvariant)]
     private static partial Regex OriginalDimensions();
 
-    [GeneratedRegex(@"\A(.+?)\s+::\s+[0-9]+\s+x\s+[0-9]+\s+::", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A(.+?)\s+::\s+[0-9]+\s*[x×]\s*[0-9]+\s+::", RegexOptions.CultureInvariant)]
     private static partial Regex ReaderCaption();
+
+    [GeneratedRegex("""^\s*(?:return\s+)?nl\s*\(\s*(?<quote>['"])(?<key>[^'"]+)\k<quote>\s*\)\s*;?\s*$""", RegexOptions.CultureInvariant)]
+    private static partial Regex ReloadCommand();
 }
