@@ -115,7 +115,11 @@ public sealed class ReaderSiteTests
         }));
         using var client = new EHentaiClient(http, http)
         {
-            PreferEHentai = false
+            Configuration = new EmakiConfiguration
+            {
+                PreferEHentai = false,
+                UseOriginalImages = true
+            }
         };
         var gallery = new Gallery
         {
@@ -146,6 +150,61 @@ public sealed class ReaderSiteTests
         var direct = await client.GetReaderPageAsync(new Uri($"http://{host}/s/aaaaaaaaaa/42-1"));
         Assert.AreEqual(page.Uri, direct.Uri);
         Assert.AreEqual(1, requests.Count(uri => uri.AbsolutePath.StartsWith("/g/", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public async Task ExplicitExHentaiPageAndPreferredEHentaiPageUseTheirOwnThumbnailIndexes()
+    {
+        var requests = new List<string>();
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            var uri = request.RequestUri!;
+            var address = uri.Host + uri.PathAndQuery;
+            requests.Add(address);
+            var html = address switch
+            {
+                "exhentai.org/g/42/0123456789/" =>
+                    """<div id="gdt"><a href="/s/aaaaaaaaaa/42-1"><img src="/ex-thumb.jpg"></a></div>""",
+                "e-hentai.org/g/42/0123456789/" =>
+                    """<div id="gdt"><a href="/s/bbbbbbbbbb/42-1"><img src="/eh-thumb.jpg"></a></div>""",
+                "exhentai.org/s/aaaaaaaaaa/42-1" or "e-hentai.org/s/bbbbbbbbbb/42-1" =>
+                    """<img id="img" src="/display.jpg">""",
+                _ => throw new AssertFailedException($"Unexpected request to {address}.")
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(html)
+            });
+        }));
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = GallerySite.ExHentai,
+                PreferEHentai = true
+            }
+        };
+        var gallery = new Gallery
+        {
+            Site = GallerySite.ExHentai,
+            Gid = 42,
+            GalleryToken = "0123456789",
+            Title = "Gallery",
+            PageCount = 1
+        };
+
+        var explicitPage = await client.GetPageAsync(gallery, new Uri("https://exhentai.org/s/aaaaaaaaaa/42-1"));
+        var indexedPage = await client.GetPageAsync(gallery, 0);
+
+        Assert.AreEqual(new Uri("https://exhentai.org/ex-thumb.jpg"), Assert.IsInstanceOfType<FileSource>(explicitPage.Previews[0]).Uri);
+        Assert.AreEqual(new Uri("https://e-hentai.org/eh-thumb.jpg"), Assert.IsInstanceOfType<FileSource>(indexedPage.Previews[0]).Uri);
+        CollectionAssert.AreEqual(new[]
+        {
+            "exhentai.org/g/42/0123456789/",
+            "exhentai.org/s/aaaaaaaaaa/42-1",
+            "e-hentai.org/g/42/0123456789/",
+            "e-hentai.org/s/bbbbbbbbbb/42-1"
+        }, requests);
     }
 
     [TestMethod]

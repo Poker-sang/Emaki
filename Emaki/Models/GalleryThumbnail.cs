@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using Misaki;
 
 namespace Emaki;
 
@@ -8,6 +9,8 @@ namespace Emaki;
 /// </summary>
 public sealed class GalleryThumbnail
 {
+    internal bool UsesSpriteSheet { get; init; }
+
     /// <summary>
     /// Zero-based index of this image in its gallery.
     /// </summary>
@@ -38,4 +41,14 @@ public sealed class GalleryThumbnail
     public string? UploadFileName { get; init; }
 
     public string? OriginalImageHash { get; init; }
+
+    internal PageSource? ToPageSource()
+    {
+        if (ImageUri is null)
+            return null;
+        if (Crop is { } region)
+            return new SpriteRegionSource(ImageUri, region);
+        // Without a usable crop a sprite cannot represent an individual page.
+        return UsesSpriteSheet ? null : new FileSource(new ImageSize(Width ?? -1, Height ?? -1), ImageUri);
+    }
 }

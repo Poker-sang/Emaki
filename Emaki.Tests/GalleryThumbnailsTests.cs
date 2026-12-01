@@ -14,6 +14,42 @@ namespace Emaki.Tests;
 public sealed class GalleryThumbnailsTests
 {
     [TestMethod]
+    [DataRow("background:url(/sheet.jpg) -100px 0 no-repeat")]
+    [DataRow("width:100px;height:120px;background:url(/sheet.jpg) -99999999999px 0 no-repeat")]
+    [DataRow("width:100px;height:120px;background:url(/sheet.jpg) -2147483640px 0 no-repeat")]
+    [DataRow("width:100px;height:120px;background:url(/sheet.jpg) 20px 0 no-repeat")]
+    [DataRow("width:100px;height:120px;background:url(/sheet.jpg) -50% 0 no-repeat")]
+    public async Task SpriteWithoutAValidPixelRegionIsOmittedFromPagePreviews(string style)
+    {
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            var html = request.RequestUri!.AbsolutePath.StartsWith("/g/", StringComparison.Ordinal)
+                ? $"""<div id="gdt"><a href="/s/aaaaaaaaaa/42-1"><div style="{style}"></div></a></div>"""
+                : """<img id="img" src="/display.jpg">""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(html)
+            });
+        }));
+        using var client = new EHentaiClient(http, http);
+        var gallery = new Gallery
+        {
+            Gid = 42,
+            GalleryToken = "0123456789",
+            Title = "Gallery",
+            PageCount = 1
+        };
+
+        var thumbnail = await client.GetThumbnailAsync(gallery, 0);
+        var page = await client.GetPageAsync(gallery, 0);
+
+        Assert.AreEqual(new Uri("https://e-hentai.org/sheet.jpg"), thumbnail.ImageUri);
+        Assert.IsNull(thumbnail.Crop);
+        Assert.HasCount(1, page.Previews);
+        Assert.AreSame(page.Display, page.Previews[0]);
+    }
+
+    [TestMethod]
     public async Task LazyPreviewsAndReadersShareIndexesAcrossThumbnailLayouts()
     {
         var requests = new List<string>();

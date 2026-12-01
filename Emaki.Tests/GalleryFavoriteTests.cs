@@ -47,7 +47,13 @@ public sealed class GalleryFavoriteTests
             }
             return Task.FromResult(Html(Form(saved)));
         }));
-        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = GallerySite.ExHentai
+            }
+        };
         Assert.IsTrue(await ((IPostFavoriteService) client).PostFavoriteAsync(id, true));
         Assert.AreEqual(1, posts);
     }
@@ -160,7 +166,13 @@ public sealed class GalleryFavoriteTests
             Assert.AreEqual(host, request.RequestUri.Host);
             return Task.FromResult(Html($"<div class='nosel'>{folders}<div class='fp'><div>1023</div><div>All</div></div></div>"));
         }));
-        using var client = new EHentaiClient(http, http) { Site = site };
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = site
+            }
+        };
         var result = await client.GetFavoriteFoldersAsync();
         Assert.AreEqual(10, result.Count);
         Assert.AreEqual(new FavoriteFolder(0, "A & B 0", 1023), result[0]);
@@ -181,7 +193,13 @@ public sealed class GalleryFavoriteTests
                 <option selected>Favorited Time</option></select></div></div>
                 """));
         }));
-        using var client = new EHentaiClient(http, http) { Site = site };
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = site
+            }
+        };
         Assert.AreEqual(FavoriteSortOrder.FavoritedTime, await client.SetFavoriteSortAsync(order));
     }
 }

@@ -41,7 +41,7 @@ public sealed partial class EHentaiClient
         bool allComments,
         CancellationToken token)
     {
-        var useFallback = id.Site == GallerySite.ExHentai ? PreferEHentai : CanUseExHentai;
+        var useFallback = id.Site == GallerySite.ExHentai ? Configuration.PreferEHentai : CanUseExHentai;
         if (!useFallback)
             return (id, await GetGalleryDocumentAsync(id, allComments, token).ConfigureAwait(false));
 

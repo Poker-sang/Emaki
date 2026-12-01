@@ -28,15 +28,20 @@ public sealed partial class EHentaiClient
     private sealed class GalleryIndex
     {
         internal readonly SemaphoreSlim Gate = new(1);
-        internal readonly Dictionary<int, GalleryThumbnail[]> Grids = [];
-        internal Uri? GalleryUri;
+        internal readonly Dictionary<GallerySite, Dictionary<int, GalleryThumbnail[]>> Grids = [];
+        internal GallerySite? RoutedSite;
     }
 
     /// <summary>
-    /// Resolves the zero-based page requested by the reader.
+    /// Resolves a zero-based page with its directory thumbnail and display image as previews.
+    /// The original source follows the client's image settings.
     /// </summary>
-    public async ValueTask<ArtworkPage> GetPageAsync(Gallery gallery, int pageIndex, CancellationToken token = default) =>
-        (await GetReaderPageAsync(gallery, pageIndex, token).ConfigureAwait(false)).ToArtworkPage();
+    public async ValueTask<ArtworkPage> GetPageAsync(Gallery gallery, int pageIndex, CancellationToken token = default)
+    {
+        var thumbnail = await GetThumbnailAsync(gallery, pageIndex, token).ConfigureAwait(false);
+        var page = await GetReaderPageAsync(thumbnail.ReaderUri, token).ConfigureAwait(false);
+        return page.ToArtworkPage(thumbnail, Configuration.UseOriginalImages);
+    }
 
     /// <summary>
     /// Opens a zero-based gallery page and returns the metadata supplied by the E-Hentai reader.
@@ -96,41 +101,60 @@ public sealed partial class EHentaiClient
         }
     }
 
-    private async Task<(int Start, GalleryThumbnail[] Thumbnails)> GetGridAsync(Gallery gallery, int pageIndex, CancellationToken token)
+    private async Task<(int Start, GalleryThumbnail[] Thumbnails)> GetGridAsync(
+        Gallery gallery,
+        int pageIndex,
+        CancellationToken token,
+        GallerySite? readerSite = null)
     {
         var index = _galleryIndexes.GetValue(gallery, static _ => new GalleryIndex());
         await index.Gate.WaitAsync(token).ConfigureAwait(false);
+        var site = readerSite ?? index.RoutedSite ?? (Configuration.PreferEHentai ? GallerySite.EHentai : gallery.Site);
         try
         {
-            if (index.GalleryUri is null)
+            if (!index.Grids.TryGetValue(site, out var grids))
             {
-                var (id, document) = await GetRoutedGalleryDocumentAsync(gallery.Identifier, false, token).ConfigureAwait(false);
-                var uri = id.WebsiteUri;
-                index.Grids.Add(0, ReadGrid(document, uri, gallery, 0, token));
-                index.GalleryUri = uri;
+                var id = new GalleryId(gallery.Gid, gallery.GalleryToken, site);
+                HtmlDocument document;
+                if (readerSite.HasValue)
+                    document = await GetGalleryDocumentAsync(id, false, token).ConfigureAwait(false);
+                else
+                    (id, document) = await GetRoutedGalleryDocumentAsync(gallery.Identifier, false, token).ConfigureAwait(false);
+                site = id.Site;
+                if (!index.Grids.TryGetValue(site, out grids))
+                {
+                    grids = new Dictionary<int, GalleryThumbnail[]>
+                    {
+                        [0] = ReadGrid(document, id.WebsiteUri, gallery, 0, token)
+                    };
+                    index.Grids.Add(site, grids);
+                }
             }
-            var gridSize = index.Grids[0].Length;
+            if (!readerSite.HasValue)
+                index.RoutedSite = site;
+            var gridSize = grids[0].Length;
             var grid = pageIndex / gridSize;
             var start = grid * gridSize;
-            if (!index.Grids.TryGetValue(grid, out var thumbnails))
+            if (!grids.TryGetValue(grid, out var thumbnails))
             {
                 var uri = RequestEncoding.Query(
-                    index.GalleryUri,
+                    new GalleryId(gallery.Gid, gallery.GalleryToken, site).WebsiteUri,
                     new GalleryDetailsQuery(Page: grid),
                     EmakiJsonSerializerContext.Default.GalleryDetailsQuery);
                 var document = await GetDocumentAsync(uri, token).ConfigureAwait(false);
                 thumbnails = ReadGrid(document, uri, gallery, start, token);
                 if (thumbnails.Length != Math.Min(gridSize, gallery.PageCount - start))
                     throw new InvalidDataException("The thumbnail index returned an incomplete range.");
-                index.Grids.Add(grid, thumbnails);
+                grids.Add(grid, thumbnails);
             }
             return (start, thumbnails);
         }
         catch (InvalidDataException)
         {
             // A changed account layout can shift every later index. Measure it again on retry.
-            index.Grids.Clear();
-            index.GalleryUri = null;
+            _ = index.Grids.Remove(site);
+            if (index.RoutedSite == site)
+                index.RoutedSite = null;
             throw;
         }
         finally
@@ -169,16 +193,19 @@ public sealed partial class EHentaiClient
         var tile = anchor.SelectSingleNode(".//div[@style]") ?? anchor.ParentNode;
         var style = HtmlEntity.DeEntitize(tile.GetAttributeValue("style", ""));
         var background = ThumbnailBackground.Match(style);
-        var imageUri = background.Success ? ResolveMediaUri(gridUri, background.Groups["url"].Value.Trim()) : null;
+        var spriteUri = background.Success ? ResolveMediaUri(gridUri, background.Groups["url"].Value.Trim()) : null;
         var (width, height) = ReadImageDimensions(image, style);
         Rectangle? crop = null;
-        if (imageUri is not null && width > 0 && height > 0)
+        if (spriteUri is not null && width > 0 && height > 0)
         {
             var position = ThumbnailPosition.Match(style, background.Index + background.Length);
-            if (position.Success && int.TryParse(position.Groups["x"].ValueSpan, out var x)
-                && int.TryParse(position.Groups["y"].ValueSpan, out var y))
-                crop = new Rectangle(x, y, width, height);
+            if (position.Success
+                && int.TryParse(position.Groups["x"].ValueSpan, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var x)
+                && int.TryParse(position.Groups["y"].ValueSpan, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var y)
+                && x <= 0 && y <= 0 && -(long) x + width <= int.MaxValue && -(long) y + height <= int.MaxValue)
+                crop = new Rectangle(-x, -y, width, height);
         }
+        var imageUri = spriteUri;
         if (imageUri is null && image is not null)
             imageUri = ReadMediaUri(gridUri, image, "data-src") ?? ReadMediaUri(gridUri, image, "src");
 
@@ -192,6 +219,7 @@ public sealed partial class EHentaiClient
             PageIndex = number - 1,
             ReaderUri = readerUri,
             ImageUri = imageUri,
+            UsesSpriteSheet = spriteUri is not null,
             Width = width > 0 ? width : null,
             Height = height > 0 ? height : null,
             Crop = crop,
@@ -201,18 +229,22 @@ public sealed partial class EHentaiClient
     }
 
     /// <summary>
-    /// Resolves one reader link to the displayed image and its optional original.
+    /// Resolves an explicit reader link, including the thumbnail from its site's gallery index.
+    /// Use <see cref="GetReaderPageAsync(Uri, CancellationToken)" /> to read only the reader page.
     /// </summary>
     public async Task<ArtworkPage> GetPageAsync(Gallery gallery, Uri pageUri, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(gallery);
         ArgumentNullException.ThrowIfNull(pageUri);
         var link = new Uri(gallery.WebsiteUri, pageUri);
-        var number = ReadPageNumber(gallery, link);
-        if (number <= 0)
+        if (!TryParsePageUri(link, out var site, out var gid, out _, out var number)
+            || gid != gallery.Gid || number > gallery.PageCount)
             throw new ArgumentException("The reader link must identify a page of the supplied gallery.", nameof(pageUri));
 
-        return (await GetReaderPageAsync(link, token).ConfigureAwait(false)).ToArtworkPage();
+        var index = number - 1;
+        var (start, thumbnails) = await GetGridAsync(gallery, index, token, site).ConfigureAwait(false);
+        var page = await GetReaderPageAsync(link, token).ConfigureAwait(false);
+        return page.ToArtworkPage(thumbnails[index - start], Configuration.UseOriginalImages);
     }
 
     /// <summary>
@@ -425,7 +457,7 @@ public sealed partial class EHentaiClient
     [GeneratedRegex("""\burl\(\s*(?:"(?<url>[^"]+)"|'(?<url>[^']+)'|(?<url>[^)'"]+))\s*\)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ThumbnailBackground { get; }
 
-    [GeneratedRegex(@"\G\s+-?(?<x>[0-9]+)(?:px)?\s+-?(?<y>[0-9]+)(?:px)?(?=\s|;|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:\G\s+|;\s*background-position\s*:\s*)(?:(?<x>-?[0-9]+)px|(?<x>0))\s+(?:(?<y>-?[0-9]+)px|(?<y>0))(?=\s|;|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ThumbnailPosition { get; }
 
     [GeneratedRegex(@"^Page\s+[0-9]+:\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

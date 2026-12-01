@@ -9,10 +9,12 @@ Emaki 是面向 .NET 11 的 E-Hentai 和 ExHentai C# 客户端，名字取自日
 ```csharp
 using var client = new EHentaiClient(cookies)
 {
-    Site = GallerySite.ExHentai,
-    PreferEHentai = true
+    Configuration = new EmakiConfiguration
+    {
+        Site = GallerySite.ExHentai
+    }
 };
-var id = GalleryId.Parse(args[0], client.Site);
+var id = GalleryId.Parse(args[0], client.Configuration.Site);
 var details = await client.GetGalleryDetailsAsync(id);
 Console.WriteLine(details.Id.WebsiteUri);
 ```
@@ -33,8 +35,7 @@ var gallery = await client.GetGalleryAsync(GalleryId.Parse(args[0]));
 Console.WriteLine($"{gallery.Title} ({gallery.PageCount})");
 
 var page = await client.GetReaderPageAsync(gallery, 0);
-var image = page.Original ?? page.Display;
-using var stream = await client.OpenImageAsync(image);
+using var stream = await client.OpenImageAsync(page.Display);
 ```
 
 - 已有阅读页 URL 时，可直接调用 `GetReaderPageAsync(uri)`。显示图加载失败且 `page.ReloadKey` 有值时，`ReloadReaderPageAsync(page)` 使用网站的换源参数获取新的阅读页。`GetPageLinksAsync(gallery)` 可按顺序枚举阅读页地址。
@@ -78,7 +79,7 @@ if (first.NextPage is { } next)
 
 ## 接入 Misaki
 
-平台标识使用 Misaki 2.0.1 的 `IPlatformInfo.EHentai`（`"ehentai"`），也可通过 `EHentaiClient.PlatformKey` 访问。同一个客户端实现了 `IGetArtworkService`、`IDownloadHttpClientService` 和 `IPostFavoriteService`。图库实现 `IPagedArtwork` 和 `Misaki.ISerializable`。持久化使用 `Gallery.Serialize()` 和 `Gallery.Deserialize(...)`，恢复后可根据保存的图库标识和页码重新获取图片地址。
+平台标识使用 Misaki 的 `IPlatformInfo.EHentai`（`"ehentai"`），也可通过 `EHentaiClient.PlatformKey` 访问。同一个客户端实现了 `IGetArtworkService`、`IDownloadHttpClientService` 和 `IPostFavoriteService`。图库实现 `IPagedArtwork` 和 `Misaki.ISerializable`。持久化使用 `Gallery.Serialize()` 和 `Gallery.Deserialize(...)`，恢复后可根据保存的图库标识和页码重新获取图片地址。
 
 ```csharp
 using Emaki;
@@ -88,11 +89,15 @@ using var client = new EHentaiClient();
 IGetArtworkService artworkService = client;
 var gallery = (IPagedArtwork) await artworkService.GetArtworkAsync(args[0]);
 var page = await artworkService.GetPageAsync(gallery, 0);
-if (page.Original is FileSource original)
-    Console.WriteLine(original.FileName ?? original.Uri.ToString());
+if (page.Display is FileSource display)
+    Console.WriteLine(display.Uri);
 ```
 
-页码从 0 开始。`ArtworkPage.Display` 是站点提供的显示图，`Original` 在当前会话允许下载原图时提供。Emaki 将它们映射为 `FileSource`。GIF、WebP 和 APNG 都可以包含多帧。显示图可能是静态 WebP，而同一页的原图是扩展名为 `.png` 的 APNG，调用方可通过解码确定实际帧数。原图的 `FileName` 取自站点的下载名称或上传文件名，站点没有提供时为 `null`。同一页的显示图可能已被转换为 WebP，拥有独立的文件名。
+页码从 0 开始。`ArtworkPage.Display` 是站点为本次阅读提供的图片。默认情况下，`ArtworkPage.Original` 返回同一个显示图对象。将 `client.Configuration.UseOriginalImages` 设为 `true` 后，再次解析页面时会优先返回独立的原图下载地址，没有该地址时仍使用显示图。开关由调用方保存。EH 账号若已启用原图浏览，站点提供的显示图本身也可能是原图。
+
+`ArtworkPage.Previews` 依次包含可用的目录缩略图和显示图。读取列表只解析地址和尺寸。独立缩略图使用 `FileSource`，拼图缩略图使用 Misaki 2.1 的 `SpriteRegionSource`，绘制时按其 `Region` 从 `Uri` 指向的拼图裁切。只展示选页目录时，用 `GetThumbnailsAsync` 即可省去阅读页请求。
+
+原生 `GetReaderPageAsync` 始终报告站点实际提供的 `ReaderPage.Original`。它的 `FileName` 取自下载名称或上传文件名，缺失时为 `null`。GIF、WebP 和 APNG 都可能包含多帧，显示图和原图也可能采用不同的文件格式。
 
 首次跳到后面的图片时，客户端通过第一个缩略图索引确定每个索引覆盖的页数，再直接请求目标索引和单个阅读页。在同一客户端中复用图库对象可以复用已加载的索引。上游 `gdata` 不提供当前用户的收藏状态，也不提供浏览量和收藏数，Misaki 映射中的对应值分别为 `false`、`-1` 和 `-1`。
 

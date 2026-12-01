@@ -71,7 +71,13 @@ public sealed class AccountTests
             }
             return Task.FromResult(Html($"<form id='profile_form'><select>{options}</select></form>"));
         }));
-        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = GallerySite.ExHentai
+            }
+        };
         var settings = await client.CreateSiteProfileAsync("Second");
         Assert.AreEqual(2, settings.Profiles.Count);
         Assert.AreEqual(1, writes);

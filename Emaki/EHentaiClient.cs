@@ -62,24 +62,22 @@ public sealed partial class EHentaiClient : IGetArtworkService, IDownloadHttpCli
     public string Platform => PlatformKey;
 
     /// <summary>
-    /// Selects the site for search, favorites and operations without a gallery URL.
+    /// The application's settings for this client.
     /// </summary>
-    public GallerySite Site
+    public EmakiConfiguration Configuration
     {
         get;
         init
         {
-            var origin = GallerySites.BaseUri(value);
+            ArgumentNullException.ThrowIfNull(value);
+            var origin = GallerySites.BaseUri(value.Site);
             field = value;
             if (_ownsClients)
                 _imageClient.DefaultRequestHeaders.Referrer = origin;
         }
-    }
+    } = new();
 
-    /// <summary>
-    /// Tries the public site first when opening details from an ExHentai link.
-    /// </summary>
-    public bool PreferEHentai { get; init; } = true;
+    private GallerySite Site => Configuration.Site;
 
     internal bool CanUseExHentai
     {

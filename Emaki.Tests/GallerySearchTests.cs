@@ -140,7 +140,13 @@ public sealed class GallerySearchTests
                 _ => Response("<div class='itg'></div>", "text/html")
             });
         }));
-        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = GallerySite.ExHentai
+            }
+        };
         var page = await client.SearchPageAsync(new GallerySearchOptions { List = GalleryList.Watched });
         var gallery = page.Galleries.Single();
         Assert.AreEqual(GallerySite.ExHentai, gallery.Site);
@@ -177,7 +183,13 @@ public sealed class GallerySearchTests
             Assert.AreEqual(location, request.RequestUri!.AbsoluteUri);
             return Task.FromResult(Response("<p>No hits found</p>", "text/html"));
         }));
-        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = GallerySite.ExHentai
+            }
+        };
         var result = client.LookupImageAsync(new byte[] { 1 }, "photo.png");
         if (accepted)
             Assert.IsEmpty((await result).Galleries);

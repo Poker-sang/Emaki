@@ -52,7 +52,14 @@ public sealed class GalleryDetailsTests
                 ? new HttpResponseMessage(HttpStatusCode.Gone)
                 : Reply(DetailPage));
         }));
-        using var client = new EHentaiClient(http, http) { Site = configured, PreferEHentai = preferEH };
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = configured,
+                PreferEHentai = preferEH
+            }
+        };
         var gallery = new Gallery
         {
             Site = input,
@@ -88,7 +95,13 @@ public sealed class GalleryDetailsTests
             response.StatusCode = (HttpStatusCode) code;
             return Task.FromResult(response);
         }));
-        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = GallerySite.ExHentai
+            }
+        };
         if (code != 200)
             await Assert.ThrowsExactlyAsync<HttpRequestException>(() => client.GetGalleryDetailsAsync(_gallery));
         else if (content.Contains("password", StringComparison.Ordinal))
@@ -112,7 +125,13 @@ public sealed class GalleryDetailsTests
         using var publicClient = new EHentaiClient(http, http);
         var error = await Assert.ThrowsExactlyAsync<HttpRequestException>(() => publicClient.GetGalleryDetailsAsync(_gallery));
         Assert.AreEqual(HttpStatusCode.NotFound, error.StatusCode);
-        using var memberClient = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        using var memberClient = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = GallerySite.ExHentai
+            }
+        };
         Assert.AreEqual(GallerySite.ExHentai, (await memberClient.GetGalleryDetailsAsync(_gallery)).Id.Site);
         Assert.AreEqual("e-hentai.org,e-hentai.org,exhentai.org", string.Join(',', hosts));
     }
@@ -128,7 +147,13 @@ public sealed class GalleryDetailsTests
             cancellation.Cancel();
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         }));
-        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = GallerySite.ExHentai
+            }
+        };
         await Assert.ThrowsAsync<OperationCanceledException>(() => client.GetGalleryDetailsAsync(_gallery, token: cancellation.Token));
         Assert.AreEqual("e-hentai.org", string.Join(',', hosts));
     }
@@ -143,7 +168,13 @@ public sealed class GalleryDetailsTests
             return Task.FromResult(new HttpResponseMessage(
                 request.RequestUri.Host == "e-hentai.org" ? HttpStatusCode.Gone : HttpStatusCode.NotFound));
         }));
-        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = GallerySite.ExHentai
+            }
+        };
         var error = await Assert.ThrowsExactlyAsync<HttpRequestException>(() => client.GetGalleryDetailsAsync(_gallery));
         Assert.AreEqual(HttpStatusCode.Gone, error.StatusCode);
         Assert.AreEqual("e-hentai.org,exhentai.org", string.Join(',', hosts));
@@ -160,7 +191,13 @@ public sealed class GalleryDetailsTests
                 throw new HttpRequestException("Connection reset.");
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         }));
-        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = GallerySite.ExHentai
+            }
+        };
         await Assert.ThrowsExactlyAsync<HttpRequestException>(() => client.GetGalleryDetailsAsync(_gallery));
         await Assert.ThrowsExactlyAsync<HttpRequestException>(() => client.PostCommentAsync(_gallery, "test"));
         Assert.AreEqual("GET e-hentai.org,POST e-hentai.org", string.Join(',', requests));
@@ -188,13 +225,26 @@ public sealed class GalleryDetailsTests
             }
             return Reply("");
         }));
-        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = GallerySite.ExHentai
+            }
+        };
         var ex = new GalleryId(_gallery.Gid, _gallery.Token, GallerySite.ExHentai);
         var ehDetails = await client.GetGalleryDetailsAsync(ex);
         await Assert.ThrowsExactlyAsync<ArgumentException>(() => client.VoteTagAsync(ex, ehDetails.ApiSession!, "test", true));
         Assert.AreEqual(5, await client.VoteCommentAsync(ehDetails.Id, ehDetails.ApiSession!, 12, true));
 
-        using var direct = new EHentaiClient(http, http) { Site = GallerySite.ExHentai, PreferEHentai = false };
+        using var direct = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = GallerySite.ExHentai,
+                PreferEHentai = false
+            }
+        };
         var exDetails = await direct.GetGalleryDetailsAsync(ex);
         await client.VoteTagAsync(ex, exDetails.ApiSession!, "test", true);
         await client.SuggestTagsAsync("query");

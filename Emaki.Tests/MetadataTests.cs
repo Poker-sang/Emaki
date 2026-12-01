@@ -27,7 +27,13 @@ public sealed class MetadataTests
                 ? """{"gmetadata":[{"gid":42,"token":"0123456789","title":"Sample","filecount":1}]}"""
                 : """{"tokenlist":[{"gid":42,"token":"0123456789"}]}""");
         }));
-        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                Site = GallerySite.ExHentai
+            }
+        };
         var eh = new GalleryId(42, "0123456789");
         var ex = new GalleryId(42, "0123456789", GallerySite.ExHentai);
         var galleries = await client.GetGalleriesAsync([ex, eh, ex]);

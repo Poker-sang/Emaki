@@ -17,8 +17,14 @@ public sealed class ReaderPage
     /// </summary>
     public required int PageIndex { get; init; }
 
+    /// <summary>
+    /// The image served by the reader for normal viewing.
+    /// </summary>
     public required ReaderImage Display { get; init; }
 
+    /// <summary>
+    /// The separate original file offered by the site, when available.
+    /// </summary>
     public ReaderImage? Original { get; init; }
 
     public string? UploadFileName { get; init; }
@@ -30,5 +36,13 @@ public sealed class ReaderPage
     /// </summary>
     public string? ReloadKey { get; init; }
 
-    internal ArtworkPage ToArtworkPage() => new(Display.ToFileSource(), Original?.ToFileSource());
+    internal ArtworkPage ToArtworkPage(GalleryThumbnail thumbnail, bool useOriginalImages)
+    {
+        var display = Display.ToFileSource();
+        var original = useOriginalImages && Original is { } file ? file.ToFileSource() : display;
+        return new ArtworkPage(display, original)
+        {
+            Previews = thumbnail.ToPageSource() is { } preview ? [preview, display] : [display]
+        };
+    }
 }

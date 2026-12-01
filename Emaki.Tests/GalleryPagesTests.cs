@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -114,7 +115,7 @@ public sealed class GalleryPagesTests
                 "/g/42/0123456789/?p=1" =>
                     """
                     <div id="gdt"><div class="gdtl">
-                      <a href="https://e-hentai.org/s/bbbbbbbbbb/42-2"><img src="thumb.jpg"></a>
+                      <a href="https://e-hentai.org/s/bbbbbbbbbb/42-2"><img src="/thumb.jpg" width="180" height="270"></a>
                     </div></div>
                     """,
                 "/s/bbbbbbbbbb/42-2" =>
@@ -130,7 +131,13 @@ public sealed class GalleryPagesTests
                 Content = new StringContent(body)
             });
         }));
-        using var client = new EHentaiClient(http, http);
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                UseOriginalImages = true
+            }
+        };
         var gallery = CreateGallery(2);
         await using var links = client.GetPageLinksAsync(gallery).GetAsyncEnumerator();
 
@@ -151,7 +158,69 @@ public sealed class GalleryPagesTests
         Assert.AreEqual("Summer & Winter.png", original.FileName);
         Assert.AreEqual(1200, original.Width);
         Assert.AreEqual(1800, original.Height);
-        Assert.IsEmpty(page.Previews);
+        Assert.HasCount(2, page.Previews);
+        var thumbnail = Assert.IsInstanceOfType<FileSource>(page.Previews[0]);
+        Assert.AreEqual(new Uri("https://e-hentai.org/thumb.jpg"), thumbnail.Uri);
+        Assert.AreEqual(180, thumbnail.Width);
+        Assert.AreEqual(270, thumbnail.Height);
+        Assert.AreSame(display, page.Previews[1]);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task MapsTheRequestedSpriteTileAndAppliesTheCurrentOriginalPreference(bool useReaderUri)
+    {
+        const string gridPath = "/g/42/0123456789/";
+        var readerPath = useReaderUri ? "/s/bbbbbbbbbb/42-2?nl=reload" : "/s/bbbbbbbbbb/42-2";
+        var requests = new List<string>();
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            var path = request.RequestUri!.PathAndQuery;
+            requests.Add(path);
+            var html = path switch
+            {
+                gridPath =>
+                    """
+                    <div id="gdt">
+                        <a href="/s/aaaaaaaaaa/42-1"><div style="width:100px;height:120px;background:url(/sheet.jpg) 0 0"></div></a>
+                        <a href="/s/bbbbbbbbbb/42-2"><div style="width:90px;height:130px;background:url(/sheet.jpg) -100px -10px"></div></a>
+                    </div>
+                    """,
+                _ when path == readerPath =>
+                    """
+                    <img id="img" src="/display.webp">
+                    <div id="i6"><a href="/fullimg.php?gid=42&amp;page=2">Download original</a></div>
+                    """,
+                _ => throw new AssertFailedException($"Unexpected request to {path}.")
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(html) });
+        }));
+        using var client = new EHentaiClient(http, http);
+        var gallery = CreateGallery(2);
+        Task<ArtworkPage> GetPageAsync() => useReaderUri
+            ? client.GetPageAsync(gallery, new Uri(gallery.WebsiteUri, readerPath))
+            : ((IGetArtworkService) client).GetPageAsync(gallery, 1).AsTask();
+
+        var page = await GetPageAsync();
+        Assert.HasCount(2, page.Previews);
+        var tile = Assert.IsInstanceOfType<SpriteRegionSource>(page.Previews[0]);
+        Assert.AreEqual(new Uri("https://e-hentai.org/sheet.jpg"), tile.Uri);
+        Assert.AreEqual(new Rectangle(100, 10, 90, 130), tile.Region);
+        Assert.AreEqual(90, tile.Width);
+        Assert.AreEqual(130, tile.Height);
+        var display = Assert.IsInstanceOfType<FileSource>(page.Display);
+        Assert.AreEqual(new Uri("https://e-hentai.org/display.webp"), display.Uri);
+        Assert.AreSame(display, page.Previews[1]);
+        Assert.AreSame(display, page.Original);
+        CollectionAssert.AreEquivalent(new[] { gridPath, readerPath }, requests);
+
+        client.Configuration.UseOriginalImages = true;
+        var originalEnabled = await GetPageAsync();
+        var original = Assert.IsInstanceOfType<FileSource>(originalEnabled.Original);
+        Assert.AreEqual(new Uri("https://e-hentai.org/fullimg.php?gid=42&page=2"), original.Uri);
+        Assert.AreSame(originalEnabled.Display, originalEnabled.Previews[1]);
+        CollectionAssert.AreEquivalent(new[] { gridPath, readerPath, readerPath }, requests);
     }
 
     [TestMethod]
@@ -272,17 +341,16 @@ public sealed class GalleryPagesTests
         using var client = new EHentaiClient(http, http);
         var uri = new Uri("https://e-hentai.org/s/aaaaaaaaaa/42-1");
 
-        var page = await client.GetPageAsync(CreateGallery(1), uri);
+        var page = await client.GetReaderPageAsync(uri);
 
-        var display = Assert.IsInstanceOfType<FileSource>(page.Display);
-        Assert.AreEqual("resized.webp", display.FileName);
-        var original = Assert.IsInstanceOfType<FileSource>(page.Original);
+        Assert.AreEqual("resized.webp", page.Display.FileName);
+        var original = Assert.IsInstanceOfType<ReaderImage>(page.Original);
         Assert.AreEqual(new Uri("https://e-hentai.org/fullimg/42/1/example/sample"), original.Uri);
         Assert.AreEqual(expected, original.FileName);
     }
 
     [TestMethod]
-    public async Task ReaderWithoutAnOriginalDownloadHasOnlyADisplaySource()
+    public async Task WithoutAValidOriginalLinkOrThumbnailMisakiReusesTheReaderDisplay()
     {
         const string html = """
             <img id="img" src="/resized.webp">
@@ -293,18 +361,38 @@ public sealed class GalleryPagesTests
                 <a href="/fullimg-preview/42/1">Preview</a>
             </div>
             """;
-        using var http = new HttpClient(new StubHandler((_, _) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(html)
-            })));
-        using var client = new EHentaiClient(http, http);
         var uri = new Uri("https://e-hentai.org/s/aaaaaaaaaa/42-1");
+        var gallery = CreateGallery(1);
+        var requests = new List<Uri>();
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            var address = request.RequestUri!;
+            requests.Add(address);
+            var body = address == uri ? html
+                : address == gallery.WebsiteUri ? """<div id="gdt"><a href="/s/aaaaaaaaaa/42-1"></a></div>"""
+                : throw new AssertFailedException($"Unexpected request to {address}.");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body)
+            });
+        }));
+        using var client = new EHentaiClient(http, http)
+        {
+            Configuration = new EmakiConfiguration
+            {
+                UseOriginalImages = true
+            }
+        };
 
-        var page = await client.GetPageAsync(CreateGallery(1), uri);
+        var page = await client.GetReaderPageAsync(uri);
 
         Assert.IsNull(page.Original);
-        Assert.IsInstanceOfType<FileSource>(page.Display);
+        Assert.AreEqual(new Uri("https://e-hentai.org/resized.webp"), page.Display.Uri);
+        var mapped = await client.GetPageAsync(gallery, uri);
+        Assert.AreEqual(page.Display.Uri, Assert.IsInstanceOfType<FileSource>(mapped.Display).Uri);
+        Assert.AreSame(mapped.Display, mapped.Previews.Single());
+        Assert.AreSame(mapped.Display, mapped.Original);
+        CollectionAssert.AreEquivalent(new[] { uri, gallery.WebsiteUri, uri }, requests);
     }
 
     [TestMethod]
@@ -324,15 +412,14 @@ public sealed class GalleryPagesTests
             };
         }));
         using var client = new EHentaiClient(http, http);
-        var gallery = CreateGallery(1);
         var uri = new Uri("https://e-hentai.org/s/aaaaaaaaaa/42-1");
-        var first = client.GetPageAsync(gallery, uri);
+        var first = client.GetReaderPageAsync(uri);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var second = client.GetPageAsync(gallery, uri);
+        var second = client.GetReaderPageAsync(uri);
         resume.SetResult();
         await Task.WhenAll(first, second);
         Assert.AreEqual(1, requests);
-        _ = await client.GetPageAsync(gallery, uri);
+        _ = await client.GetReaderPageAsync(uri);
         Assert.AreEqual(2, requests);
     }
 }
