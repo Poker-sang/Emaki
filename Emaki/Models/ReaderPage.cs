@@ -39,7 +39,7 @@ public sealed class ReaderPage
     internal ArtworkPage ToArtworkPage(GalleryThumbnail thumbnail, bool useOriginalImages)
     {
         var display = Display.ToFileSource();
-        var original = useOriginalImages && Original is { } file ? file.ToFileSource() : display;
+        var original = useOriginalImages ? Original?.ToFileSource() : null;
         return new ArtworkPage(display, original)
         {
             Previews = thumbnail.ToPageSource() is { } preview ? [preview, display] : [display]

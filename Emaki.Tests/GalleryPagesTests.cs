@@ -212,7 +212,7 @@ public sealed class GalleryPagesTests
         var display = Assert.IsInstanceOfType<FileSource>(page.Display);
         Assert.AreEqual(new Uri("https://e-hentai.org/display.webp"), display.Uri);
         Assert.AreSame(display, page.Previews[1]);
-        Assert.AreSame(display, page.Original);
+        Assert.IsNull(page.Original);
         CollectionAssert.AreEquivalent(new[] { gridPath, readerPath }, requests);
 
         client.Configuration.UseOriginalImages = true;
@@ -350,7 +350,7 @@ public sealed class GalleryPagesTests
     }
 
     [TestMethod]
-    public async Task WithoutAValidOriginalLinkOrThumbnailMisakiReusesTheReaderDisplay()
+    public async Task WithoutAValidOriginalLinkOrThumbnailMisakiOffersOnlyTheDisplay()
     {
         const string html = """
             <img id="img" src="/resized.webp">
@@ -391,7 +391,7 @@ public sealed class GalleryPagesTests
         var mapped = await client.GetPageAsync(gallery, uri);
         Assert.AreEqual(page.Display.Uri, Assert.IsInstanceOfType<FileSource>(mapped.Display).Uri);
         Assert.AreSame(mapped.Display, mapped.Previews.Single());
-        Assert.AreSame(mapped.Display, mapped.Original);
+        Assert.IsNull(mapped.Original);
         CollectionAssert.AreEquivalent(new[] { uri, gallery.WebsiteUri, uri }, requests);
     }
 

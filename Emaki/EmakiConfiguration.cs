@@ -19,7 +19,7 @@ public sealed record EmakiConfiguration
 
     /// <summary>
     /// Uses the separate original download link for <see cref="ArtworkPage.Original" />
-    /// when the reader offers one. The default uses the display image.
+    /// when the reader offers one. The default leaves the original source unset.
     /// Changes apply the next time a page is resolved.
     /// </summary>
     public bool UseOriginalImages { get; set; }

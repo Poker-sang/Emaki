@@ -93,7 +93,7 @@ if (page.Display is FileSource display)
     Console.WriteLine(display.Uri);
 ```
 
-页码从 0 开始。`ArtworkPage.Display` 是站点为本次阅读提供的图片。默认情况下，`ArtworkPage.Original` 返回同一个显示图对象。将 `client.Configuration.UseOriginalImages` 设为 `true` 后，再次解析页面时会优先返回独立的原图下载地址，没有该地址时仍使用显示图。开关由调用方保存。EH 账号若已启用原图浏览，站点提供的显示图本身也可能是原图。
+页码从 0 开始。`ArtworkPage.Display` 是站点为本次阅读提供的图片。`ArtworkPage.Original` 默认为 `null`。将 `client.Configuration.UseOriginalImages` 设为 `true` 后，再次解析页面时才会返回站点提供的独立原图下载地址。该页没有独立原图链接时，`Original` 也为 `null`。调用方可用 `page.Original ?? page.Display` 选择下载源。EH 账号若已启用原图浏览，站点提供的显示图本身也可能是原图。
 
 `ArtworkPage.Previews` 依次包含可用的目录缩略图和显示图。读取列表只解析地址和尺寸。独立缩略图使用 `FileSource`，拼图缩略图使用 Misaki 2.1 的 `SpriteRegionSource`，绘制时按其 `Region` 从 `Uri` 指向的拼图裁切。只展示选页目录时，用 `GetThumbnailsAsync` 即可省去阅读页请求。
 
