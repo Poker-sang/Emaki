@@ -29,6 +29,7 @@ public sealed partial class EHentaiClient
     {
         internal readonly SemaphoreSlim Gate = new(1);
         internal readonly Dictionary<int, GalleryThumbnail[]> Grids = [];
+        internal Uri? GalleryUri;
     }
 
     /// <summary>
@@ -101,17 +102,25 @@ public sealed partial class EHentaiClient
         await index.Gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if (!index.Grids.TryGetValue(0, out var first))
+            if (index.GalleryUri is null)
             {
-                first = await ReadGridAsync(gallery, 0, 0, token).ConfigureAwait(false);
-                index.Grids.Add(0, first);
+                var (id, document) = await GetRoutedGalleryDocumentAsync(gallery.Identifier, false, token).ConfigureAwait(false);
+                var uri = id.WebsiteUri;
+                index.Grids.Add(0, ReadGrid(document, uri, gallery, 0, token));
+                index.GalleryUri = uri;
             }
-            var grid = pageIndex / first.Length;
-            var start = grid * first.Length;
+            var gridSize = index.Grids[0].Length;
+            var grid = pageIndex / gridSize;
+            var start = grid * gridSize;
             if (!index.Grids.TryGetValue(grid, out var thumbnails))
             {
-                thumbnails = await ReadGridAsync(gallery, grid, start, token).ConfigureAwait(false);
-                if (thumbnails.Length != Math.Min(first.Length, gallery.PageCount - start))
+                var uri = RequestEncoding.Query(
+                    index.GalleryUri,
+                    new GalleryDetailsQuery(Page: grid),
+                    EmakiJsonSerializerContext.Default.GalleryDetailsQuery);
+                var document = await GetDocumentAsync(uri, token).ConfigureAwait(false);
+                thumbnails = ReadGrid(document, uri, gallery, start, token);
+                if (thumbnails.Length != Math.Min(gridSize, gallery.PageCount - start))
                     throw new InvalidDataException("The thumbnail index returned an incomplete range.");
                 index.Grids.Add(grid, thumbnails);
             }
@@ -121,6 +130,7 @@ public sealed partial class EHentaiClient
         {
             // A changed account layout can shift every later index. Measure it again on retry.
             index.Grids.Clear();
+            index.GalleryUri = null;
             throw;
         }
         finally
@@ -129,13 +139,8 @@ public sealed partial class EHentaiClient
         }
     }
 
-    private async Task<GalleryThumbnail[]> ReadGridAsync(Gallery gallery, int grid, int start, CancellationToken token)
+    private static GalleryThumbnail[] ReadGrid(HtmlDocument document, Uri uri, Gallery gallery, int start, CancellationToken token)
     {
-        var uri = RequestEncoding.Query(
-            gallery.WebsiteUri,
-            new GalleryDetailsQuery(Page: grid is 0 ? null : grid),
-            EmakiJsonSerializerContext.Default.GalleryDetailsQuery);
-        var document = await GetDocumentAsync(uri, token).ConfigureAwait(false);
         var container = document.GetElementbyId("gdt") ?? throw new InvalidDataException("The gallery thumbnail index is missing.");
         var thumbnails = new List<GalleryThumbnail>();
         foreach (var anchor in container.Descendants("a"))
@@ -149,7 +154,8 @@ public sealed partial class EHentaiClient
                 continue;
             if (number != start + thumbnails.Count + 1)
                 throw new InvalidDataException($"The thumbnail index is missing gallery page {start + thumbnails.Count + 1}.");
-            thumbnails.Add(ReadThumbnail(anchor, new Uri(GalleryBaseUri, link.PathAndQuery), uri, number));
+            // A gallery can emit absolute reader links to its mirror. Keep this reading session on its originating site.
+            thumbnails.Add(ReadThumbnail(anchor, new Uri(uri, link.PathAndQuery), uri, number));
         }
         if (thumbnails.Count is 0)
             throw new InvalidDataException("The gallery thumbnail index contains no reader links.");
@@ -215,16 +221,16 @@ public sealed partial class EHentaiClient
     public async Task<ReaderPage> GetReaderPageAsync(Uri pageUri, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(pageUri);
-        if (!TryParsePageUri(pageUri, out var gid, out _, out var pageNumber))
-            throw new ArgumentException("Expected an E-Hentai reader page URL.", nameof(pageUri));
+        if (!TryParsePageUri(pageUri, out var site, out var gid, out _, out var pageNumber))
+            throw new ArgumentException("Expected an E-Hentai or ExHentai reader page URL.", nameof(pageUri));
 
-        var readerUri = new Uri(GalleryBaseUri, pageUri.PathAndQuery);
+        var readerUri = new Uri(GallerySites.BaseUri(site), pageUri.PathAndQuery);
         token.ThrowIfCancellationRequested();
         // Share simultaneous reads with the same cancellation lifetime. Later reads renew expiring image URLs.
         var key = (readerUri, token);
         var request = _readerRequests.GetOrAdd(key, static (k, state) =>
-            new(() => state.Client.ReadReaderPageAsync(k.Uri, state.Gid, state.PageNumber, k.Token)),
-            (Client: this, Gid: gid, PageNumber: pageNumber));
+            new(() => state.Client.ReadReaderPageAsync(k.Uri, state.Site, state.Gid, state.PageNumber, k.Token)),
+            (Client: this, Site: site, Gid: gid, PageNumber: pageNumber));
         try
         {
             return await request.Value.ConfigureAwait(false);
@@ -251,7 +257,7 @@ public sealed partial class EHentaiClient
         return GetReaderPageAsync(uri, token);
     }
 
-    private async Task<ReaderPage> ReadReaderPageAsync(Uri readerUri, long gid, int pageNumber, CancellationToken token)
+    private async Task<ReaderPage> ReadReaderPageAsync(Uri readerUri, GallerySite site, long gid, int pageNumber, CancellationToken token)
     {
         var document = await GetDocumentAsync(readerUri, token).ConfigureAwait(false);
         var image = document.GetElementbyId("img") ?? throw new InvalidDataException("The reader page contains no image.");
@@ -275,24 +281,28 @@ public sealed partial class EHentaiClient
             ImageHash = ReadImageHash(controls, readerUri),
             Display = new ReaderImage
             {
+                Site = site,
                 Uri = imageUri,
                 Width = width,
                 Height = height,
                 FileName = GetImageFileName(Uri.UnescapeDataString(imageUri.Segments[^1]))
             },
-            Original = ReadOriginalImage(controls, readerUri, uploadFileName)
+            Original = ReadOriginalImage(controls, readerUri, site, uploadFileName)
         };
     }
 
     private static int ReadPageNumber(Gallery gallery, Uri uri) =>
         TryParsePageUri(uri, out var gid, out _, out var page) && gid == gallery.Gid && page <= gallery.PageCount ? page : 0;
 
-    internal static bool TryParsePageUri(Uri uri, out long gid, out string pageToken, out int pageNumber)
+    internal static bool TryParsePageUri(Uri uri, out long gid, out string pageToken, out int pageNumber) =>
+        TryParsePageUri(uri, out _, out gid, out pageToken, out pageNumber);
+
+    internal static bool TryParsePageUri(Uri uri, out GallerySite site, out long gid, out string pageToken, out int pageNumber)
     {
         gid = 0;
         pageNumber = 0;
         pageToken = "";
-        if (!GalleryId.IsGalleryHost(uri))
+        if (!GallerySites.TryGetSite(uri, out site))
             return false;
         var match = ReaderPath.Match(uri.AbsolutePath);
         if (!match.Success
@@ -306,9 +316,22 @@ public sealed partial class EHentaiClient
     private static Uri? ReadMediaUri(Uri readerUri, HtmlNode node, string attribute) =>
         ResolveMediaUri(readerUri, HtmlEntity.DeEntitize(node.GetAttributeValue(attribute, "")));
 
-    private static Uri? ResolveMediaUri(Uri baseUri, string value) =>
-        !string.IsNullOrWhiteSpace(value) && Uri.TryCreate(baseUri, value, out var uri)
-            && uri.Scheme is "http" or "https" && uri.UserInfo.Length is 0 ? uri : null;
+    private static Uri? ResolveMediaUri(Uri baseUri, string value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !Uri.TryCreate(baseUri, value, out var uri)
+            || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length is not 0)
+            return null;
+        if (uri.Scheme is "http" && GalleryId.IsGalleryHost(uri))
+        {
+            var builder = new UriBuilder(uri)
+            {
+                Scheme = Uri.UriSchemeHttps,
+                Port = -1
+            };
+            return builder.Uri;
+        }
+        return uri;
+    }
 
     private static (int Width, int Height) ReadImageDimensions(HtmlNode? image, string style)
     {
@@ -339,7 +362,7 @@ public sealed partial class EHentaiClient
         return null;
     }
 
-    private static ReaderImage? ReadOriginalImage(HtmlNode? downloadSection, Uri readerUri, string? uploadFileName)
+    private static ReaderImage? ReadOriginalImage(HtmlNode? downloadSection, Uri readerUri, GallerySite site, string? uploadFileName)
     {
         if (downloadSection is null)
             return null;
@@ -354,7 +377,8 @@ public sealed partial class EHentaiClient
             var dimensions = OriginalDimensions.Match(HtmlEntity.DeEntitize(anchor.InnerText));
             return new ReaderImage
             {
-                Uri = uri,
+                Site = site,
+                Uri = new Uri(readerUri, uri.PathAndQuery),
                 Width = ParseDimension(dimensions.Groups[1].Value),
                 Height = ParseDimension(dimensions.Groups[2].Value),
                 FileName = GetImageFileName(HtmlEntity.DeEntitize(anchor.GetAttributeValue("download", ""))) ?? uploadFileName

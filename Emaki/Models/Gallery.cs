@@ -13,6 +13,15 @@ namespace Emaki;
 /// </summary>
 public sealed class Gallery : IPagedArtwork, ISerializable
 {
+    /// <summary>
+    /// The gallery site used to load this metadata.
+    /// </summary>
+    [JsonPropertyName("site")]
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    [JsonConverter(typeof(JsonStringEnumConverter<GallerySite>))]
+    public GallerySite Site { get; internal set; }
+
     [JsonPropertyName("gid")]
     public required long Gid { get; init; }
 
@@ -104,10 +113,13 @@ public sealed class Gallery : IPagedArtwork, ISerializable
     public string Id => FormattableString.Invariant($"{Gid}/{GalleryToken}");
 
     [JsonIgnore]
+    public GalleryId Identifier => new(Gid, GalleryToken, Site);
+
+    [JsonIgnore]
     public string Platform => EHentaiClient.PlatformKey;
 
     [JsonIgnore]
-    public Uri WebsiteUri => new(EHentaiClient.GalleryBaseUri, $"g/{Id}/");
+    public Uri WebsiteUri => new(GallerySites.BaseUri(Site), $"g/{Id}/");
 
     [JsonIgnore]
     public DateTimeOffset CreateDate => DateTimeOffset.FromUnixTimeSeconds(Posted);
@@ -121,12 +133,12 @@ public sealed class Gallery : IPagedArtwork, ISerializable
     [field: AllowNull, MaybeNull]
     [JsonIgnore]
     public IReadOnlyList<IUser> Authors => field ??=
-        [.. Tags[new TagCategory("artist")].Select(tag => GalleryUser.FromArtistTag(tag.Name))];
+        [.. Tags[new TagCategory("artist")].Select(tag => GalleryUser.FromArtistTag(tag.Name, Site))];
 
     [field: AllowNull, MaybeNull]
     [JsonIgnore]
     public IReadOnlyList<IUser> Uploaders => field ??=
-        Uploader is null or "" or "(Disowned)" ? [] : [GalleryUser.FromUploader(Uploader)];
+        Uploader is null or "" or "(Disowned)" ? [] : [GalleryUser.FromUploader(Uploader, Site)];
 
     [field: AllowNull, MaybeNull]
     [JsonIgnore]
@@ -173,6 +185,6 @@ public sealed class Gallery : IPagedArtwork, ISerializable
         JsonSerializer.Deserialize(data, EmakiJsonSerializerContext.Default.Gallery)
         ?? throw new JsonException("Expected E-Hentai gallery metadata.");
 
-    private static GalleryId? GetVersion(long? gid, string? key) =>
-        gid is > 0 && key is not null && GalleryId.IsValidToken(key) ? new GalleryId(gid.Value, key) : null;
+    private GalleryId? GetVersion(long? gid, string? key) =>
+        gid is > 0 && key is not null && GalleryId.IsValidToken(key) ? new GalleryId(gid.Value, key, Site) : null;
 }

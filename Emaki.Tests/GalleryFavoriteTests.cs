@@ -30,6 +30,29 @@ public sealed class GalleryFavoriteTests
     private static HttpResponseMessage Html(string html) => new(HttpStatusCode.OK) { Content = new StringContent(html) };
 
     [TestMethod]
+    [DataRow("42/0123456789", "exhentai.org")]
+    [DataRow("https://e-hentai.org/g/42/0123456789/", "e-hentai.org")]
+    public async Task MembershipUsesTheExplicitGallerySiteOrTheClientsDefault(string id, string host)
+    {
+        var saved = false;
+        var posts = 0;
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            Assert.AreEqual(host, request.RequestUri!.Host);
+            Assert.AreEqual(PopupPath, request.RequestUri.PathAndQuery);
+            if (request.Method == HttpMethod.Post)
+            {
+                ++posts;
+                saved = true;
+            }
+            return Task.FromResult(Html(Form(saved)));
+        }));
+        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        Assert.IsTrue(await ((IPostFavoriteService) client).PostFavoriteAsync(id, true));
+        Assert.AreEqual(1, posts);
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public async Task ReadsMembershipAndLeavesExistingCategoryAndNoteAlone(bool saved)
@@ -125,16 +148,19 @@ public sealed class GalleryFavoriteTests
     }
 
     [TestMethod]
-    public async Task ReadsTenNamedFoldersAndExcludesTheAggregateCounter()
+    [DataRow(GallerySite.EHentai, "e-hentai.org")]
+    [DataRow(GallerySite.ExHentai, "exhentai.org")]
+    public async Task ReadsTenNamedFoldersAndExcludesTheAggregateCounter(GallerySite site, string host)
     {
         var folders = string.Concat(Enumerable.Range(0, 10).Select(index =>
             $"<div class='fp'><div>{(index is 0 ? "1,023" : "0")}</div><div style='color:red'></div><div>A &amp; B {index}</div></div>"));
         using var http = new HttpClient(new StubHandler((request, _) =>
         {
             Assert.AreEqual("/favorites.php", request.RequestUri!.PathAndQuery);
+            Assert.AreEqual(host, request.RequestUri.Host);
             return Task.FromResult(Html($"<div class='nosel'>{folders}<div class='fp'><div>1023</div><div>All</div></div></div>"));
         }));
-        using var client = new EHentaiClient(http, http);
+        using var client = new EHentaiClient(http, http) { Site = site };
         var result = await client.GetFavoriteFoldersAsync();
         Assert.AreEqual(10, result.Count);
         Assert.AreEqual(new FavoriteFolder(0, "A & B 0", 1023), result[0]);
@@ -142,19 +168,20 @@ public sealed class GalleryFavoriteTests
     }
 
     [TestMethod]
-    [DataRow(FavoriteSortOrder.PublishedTime, "fs_p")]
-    [DataRow(FavoriteSortOrder.FavoritedTime, "fs_f")]
-    public async Task ChangesFavoriteSortAndReturnsTheSiteSelection(FavoriteSortOrder order, string option)
+    [DataRow(FavoriteSortOrder.PublishedTime, "fs_p", GallerySite.EHentai, "e-hentai.org")]
+    [DataRow(FavoriteSortOrder.FavoritedTime, "fs_f", GallerySite.ExHentai, "exhentai.org")]
+    public async Task ChangesFavoriteSortAndReturnsTheSiteSelection(FavoriteSortOrder order, string option, GallerySite site, string host)
     {
         using var http = new HttpClient(new StubHandler((request, _) =>
         {
             Assert.AreEqual($"/favorites.php?inline_set={option}", request.RequestUri!.PathAndQuery);
+            Assert.AreEqual(host, request.RequestUri.Host);
             return Task.FromResult(Html("""
                 <div class='searchnav'><div><select><option>Published Time</option>
                 <option selected>Favorited Time</option></select></div></div>
                 """));
         }));
-        using var client = new EHentaiClient(http, http);
+        using var client = new EHentaiClient(http, http) { Site = site };
         Assert.AreEqual(FavoriteSortOrder.FavoritedTime, await client.SetFavoriteSortAsync(order));
     }
 }

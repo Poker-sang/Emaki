@@ -52,6 +52,33 @@ public sealed class AccountTests
     }
 
     [TestMethod]
+    public async Task ExSettingsWriteUsesOnlyExAndQuotaUsesTheSharedAccountHost()
+    {
+        var writes = 0;
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/home.php")
+            {
+                Assert.AreEqual("e-hentai.org", request.RequestUri.Host);
+                return Task.FromResult(Html("<div class='homebox'>Account home</div>"));
+            }
+            Assert.AreEqual("https://exhentai.org/uconfig.php", request.RequestUri.AbsoluteUri);
+            var options = "<option value='1'>Default</option>";
+            if (request.Method == HttpMethod.Post)
+            {
+                ++writes;
+                options += "<option value='2'>Second</option>";
+            }
+            return Task.FromResult(Html($"<form id='profile_form'><select>{options}</select></form>"));
+        }));
+        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        var settings = await client.CreateSiteProfileAsync("Second");
+        Assert.AreEqual(2, settings.Profiles.Count);
+        Assert.AreEqual(1, writes);
+        Assert.IsFalse((await client.GetImageQuotaAsync()).CanReset);
+    }
+
+    [TestMethod]
     public async Task ReadsQuotaWithoutSpendingAndParsesAbbreviatedExchangeBalances()
     {
         using var http = new HttpClient(new StubHandler((request, _) =>

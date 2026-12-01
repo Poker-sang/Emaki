@@ -68,7 +68,7 @@ public sealed record GallerySearchOptions
     public string? NextCursor { get; init; }
     public string? PreviousCursor { get; init; }
 
-    internal Uri GetPageUri()
+    internal Uri GetPageUri(GallerySite site)
     {
         if (IncludedCategories is { } mask && (mask & ~GalleryCategories.All) != 0)
             throw new ArgumentOutOfRangeException(nameof(IncludedCategories));
@@ -113,7 +113,7 @@ public sealed record GallerySearchOptions
             _ => throw new ArgumentOutOfRangeException(nameof(List))
         };
         return RequestEncoding.Query(
-            new Uri(EHentaiClient.GalleryBaseUri, path),
+            new Uri(GallerySites.BaseUri(site), path),
             query,
             EmakiJsonSerializerContext.Default.GallerySearchQuery);
     }

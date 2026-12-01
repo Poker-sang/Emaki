@@ -32,7 +32,7 @@ public sealed partial class EHentaiClient
             throw new ArgumentException("Every gallery requires a number and a token.", nameof(ids));
 
         var galleries = new Dictionary<GalleryId, Gallery>();
-        foreach (var batch in requested.Distinct().Chunk(MaxBatchSize))
+        foreach (var batch in requested.Distinct().GroupBy(id => id.Site).SelectMany(group => group.Chunk(MaxBatchSize)))
         {
             var request = new GalleryDataRequest(batch);
             var response = await PostApiAsync(
@@ -44,7 +44,8 @@ public sealed partial class EHentaiClient
             foreach (var entry in entries)
             {
                 var gallery = entry.Gallery;
-                var id = new GalleryId(gallery.Gid, gallery.GalleryToken);
+                gallery.Site = batch[0].Site;
+                var id = gallery.Identifier;
                 if (!batch.Contains(id) || !galleries.TryAdd(id, gallery))
                     throw new InvalidDataException($"Unexpected gallery in metadata response: {id.Gid}.");
             }
@@ -70,16 +71,16 @@ public sealed partial class EHentaiClient
     {
         ArgumentNullException.ThrowIfNull(pageUris);
         token.ThrowIfCancellationRequested();
-        var requested = new GalleryLookup[pageUris.Count];
+        var requested = new (GalleryLookup Page, GallerySite Site)[pageUris.Count];
         for (var i = 0; i < requested.Length; ++i)
         {
-            if (pageUris[i] is not { } uri || !TryParsePageUri(uri, out var gid, out var pageToken, out var number))
-                throw new ArgumentException("Expected an E-Hentai reader page URL.", nameof(pageUris));
-            requested[i] = new GalleryLookup(gid, pageToken.ToLowerInvariant(), number);
+            if (pageUris[i] is not { } uri || !TryParsePageUri(uri, out var site, out var gid, out var pageToken, out var number))
+                throw new ArgumentException("Expected an E-Hentai or ExHentai reader URL.", nameof(pageUris));
+            requested[i] = (new GalleryLookup(gid, pageToken.ToLowerInvariant(), number), site);
         }
 
         var galleries = new Dictionary<long, GalleryId>();
-        foreach (var batch in requested.Distinct().Chunk(MaxBatchSize))
+        foreach (var batch in requested.Select(item => item.Page).Distinct().Chunk(MaxBatchSize))
         {
             var request = new GalleryTokensRequest(batch);
             var response = await PostApiAsync(
@@ -106,14 +107,15 @@ public sealed partial class EHentaiClient
             if (received.Count != expected.Count)
                 throw new InvalidDataException("E-Hentai omitted a requested gallery token.");
         }
-        return requested.Select(page => galleries[page.Gid]).ToArray();
+        return requested.Select(item => new GalleryId(item.Page.Gid, galleries[item.Page.Gid].Token, item.Site)).ToArray();
     }
 
     private async Task<TResponse> PostApiAsync<TRequest, TResponse>(
         TRequest request,
         JsonTypeInfo<TRequest> requestType,
         JsonTypeInfo<TResponse> responseType,
-        CancellationToken token)
+        CancellationToken token,
+        GallerySite site = GallerySite.EHentai)
         where TRequest : ApiRequest
         where TResponse : ApiResponse
     {
@@ -121,7 +123,7 @@ public sealed partial class EHentaiClient
         using var content = JsonContent.Create(request, requestType);
         // The API treats a chunked body without Content-Length as an empty JSON request.
         await content.LoadIntoBufferAsync(token).ConfigureAwait(false);
-        using var response = await _apiClient.PostAsync(_ApiUri, content, token).ConfigureAwait(false);
+        using var response = await _apiClient.PostAsync(GallerySites.ApiUri(site), content, token).ConfigureAwait(false);
         _ = response.EnsureSuccessStatusCode();
         using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
         TResponse result;

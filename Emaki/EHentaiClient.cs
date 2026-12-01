@@ -20,8 +20,7 @@ namespace Emaki;
 public sealed partial class EHentaiClient : IGetArtworkService, IDownloadHttpClientService, IDisposable
 {
     public const string PlatformKey = IPlatformInfo.EHentai;
-    internal static readonly Uri GalleryBaseUri = new("https://e-hentai.org/");
-    private static readonly Uri _ApiUri = new("https://api.e-hentai.org/api.php");
+    internal static Uri GalleryBaseUri => GallerySites.BaseUri(GallerySite.EHentai);
 
     private readonly HttpClient _apiClient;
     private readonly HttpClient _imageClient;
@@ -62,6 +61,38 @@ public sealed partial class EHentaiClient : IGetArtworkService, IDownloadHttpCli
 
     public string Platform => PlatformKey;
 
+    /// <summary>
+    /// Selects the site for search, favorites and operations without a gallery URL.
+    /// </summary>
+    public GallerySite Site
+    {
+        get;
+        init
+        {
+            var origin = GallerySites.BaseUri(value);
+            field = value;
+            if (_ownsClients)
+                _imageClient.DefaultRequestHeaders.Referrer = origin;
+        }
+    }
+
+    /// <summary>
+    /// Tries the public site first when opening details from an ExHentai link.
+    /// </summary>
+    public bool PreferEHentai { get; init; } = true;
+
+    internal bool CanUseExHentai
+    {
+        get
+        {
+            if (Site is GallerySite.ExHentai)
+                return true;
+            var session = _cookies?.GetCookies(GallerySites.BaseUri(GallerySite.ExHentai));
+            return session?["ipb_member_id"]?.Value is { Length: > 0 }
+                && session["ipb_pass_hash"]?.Value is { Length: > 0 };
+        }
+    }
+
     public HttpClient GetApiClient() => _apiClient;
 
     public HttpClient GetImageDownloadClient() => _imageClient;
@@ -70,14 +101,29 @@ public sealed partial class EHentaiClient : IGetArtworkService, IDownloadHttpCli
     /// Opens a display image or original file with the media client's session.
     /// The caller owns the returned stream.
     /// </summary>
-    public Task<Stream> OpenImageAsync(ReaderImage image, CancellationToken token = default)
+    public async Task<Stream> OpenImageAsync(ReaderImage image, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(image);
-        return _imageClient.GetStreamAsync(image.Uri, token);
+        if (image.Site is not { } source || !_ownsClients && _imageClient.DefaultRequestHeaders.Referrer is not null)
+            return await _imageClient.GetStreamAsync(image.Uri, token).ConfigureAwait(false);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, image.Uri);
+        request.Headers.Referrer = GallerySites.BaseUri(source);
+        var response = await _imageClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+        try
+        {
+            _ = response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
     }
 
     async Task<IArtworkInfo> IGetArtworkService.GetArtworkAsync(string id, CancellationToken token) =>
-        await GetGalleryAsync(GalleryId.Parse(id), token).ConfigureAwait(false);
+        await GetGalleryAsync(GalleryId.Parse(id, Site), token).ConfigureAwait(false);
 
     private async Task<HtmlDocument> GetDocumentAsync(Uri uri, CancellationToken token)
     {

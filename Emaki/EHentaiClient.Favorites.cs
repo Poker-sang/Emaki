@@ -51,7 +51,7 @@ public sealed partial class EHentaiClient : IPostFavoriteService
     /// </summary>
     public async Task<bool> PostFavoriteAsync(string id, bool favorite, CancellationToken token = default)
     {
-        var gallery = GalleryId.Parse(id);
+        var gallery = GalleryId.Parse(id, Site);
         var current = await GetFavoriteEntryAsync(gallery, token).ConfigureAwait(false);
         if (current.IsFavorite == favorite)
             return favorite;
@@ -101,7 +101,7 @@ public sealed partial class EHentaiClient : IPostFavoriteService
     /// </summary>
     public async Task<IReadOnlyList<FavoriteFolder>> GetFavoriteFoldersAsync(CancellationToken token = default)
     {
-        var document = await GetDocumentAsync(new Uri(GalleryBaseUri, "favorites.php"), token).ConfigureAwait(false);
+        var document = await GetDocumentAsync(new Uri(GallerySites.BaseUri(Site), "favorites.php"), token).ConfigureAwait(false);
         var boxes = document.DocumentNode.Descendants("div")
             .Where(node => node.HasClass("fp") && node.ParentNode.HasClass("nosel"))
             .ToArray();
@@ -132,7 +132,7 @@ public sealed partial class EHentaiClient : IPostFavoriteService
             _ => throw new ArgumentOutOfRangeException(nameof(sort))
         };
         var uri = RequestEncoding.Query(
-            new Uri(GalleryBaseUri, "favorites.php"),
+            new Uri(GallerySites.BaseUri(Site), "favorites.php"),
             new FavoriteSortQuery(option),
             EmakiJsonSerializerContext.Default.FavoriteSortQuery);
         var document = await GetDocumentAsync(uri, token).ConfigureAwait(false);
@@ -154,7 +154,7 @@ public sealed partial class EHentaiClient : IPostFavoriteService
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id.Gid);
         return RequestEncoding.Query(
-            new Uri(GalleryBaseUri, "gallerypopups.php"),
+            new Uri(GallerySites.BaseUri(id.Site), "gallerypopups.php"),
             new GalleryQuery(id.Gid, id.Token, "addfav"),
             EmakiJsonSerializerContext.Default.GalleryQuery);
     }

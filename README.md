@@ -1,6 +1,25 @@
 # Emaki · 絵巻
 
-Emaki 是面向 .NET 11 的 E-Hentai 公开站 C# 客户端，名字取自日语「絵巻」（绘卷）。`EHentaiClient` 提供网站原生 API，也实现了 Misaki 的作品、按页读取、下载客户端和收藏接口。
+Emaki 是面向 .NET 11 的 E-Hentai 和 ExHentai C# 客户端，名字取自日语「絵巻」（绘卷）。`EHentaiClient` 提供网站原生 API，也实现了 Misaki 的作品、按页读取、下载客户端和收藏接口。
+
+## 站点与路由
+
+默认站点为 EH。要使用 EX 的搜索、收藏夹和站点设置，可用现有 EX 会话创建客户端。以下示例中的 `cookies` 是含有对应站点 Cookie 的 `CookieContainer`。
+
+```csharp
+using var client = new EHentaiClient(cookies)
+{
+    Site = GallerySite.ExHentai,
+    PreferEHentai = true
+};
+var id = GalleryId.Parse(args[0], client.Site);
+var details = await client.GetGalleryDetailsAsync(id);
+Console.WriteLine(details.Id.WebsiteUri);
+```
+
+`GalleryId.Parse` 保留完整链接的站点，第二个参数指定简写 `gid/token` 所属的站点。`PreferEHentai` 默认开启。打开 EX 画廊详情或首个缩略图索引时会先尝试 EH，收到 404、410 或站点明确的画廊不可用提示后再回 EX。设为 `false` 可直接读取 EX。直接打开的阅读页跟随链接本身。收藏、评论、投票和归档操作按目标站点发送，使用详情页返回的投票凭据时应配对使用 `details.Id`。
+
+画廊元数据和阅读页 token 查询统一使用 `api.e-hentai.org/api.php`，返回的标识保留输入链接的来源。评分和投票使用签发凭据的站点，EX 的端点是 `exhentai.org/api.php`。排行榜、配额和 My Tags 等共享服务在 EH。
 
 ## 读取图库
 

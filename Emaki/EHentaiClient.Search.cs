@@ -34,7 +34,7 @@ public sealed partial class EHentaiClient
         ArgumentNullException.ThrowIfNull(options);
         var visited = new HashSet<Uri>();
         var seen = new HashSet<GalleryId>();
-        for (Uri? uri = options.GetPageUri(); uri is not null && visited.Add(uri);)
+        for (Uri? uri = options.GetPageUri(Site); uri is not null && visited.Add(uri);)
         {
             token.ThrowIfCancellationRequested();
             var document = await GetDocumentAsync(uri, token).ConfigureAwait(false);
@@ -54,7 +54,7 @@ public sealed partial class EHentaiClient
     public Task<GallerySearchPage> SearchPageAsync(GallerySearchOptions options, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return SearchPageAsync(options.GetPageUri(), token);
+        return SearchPageAsync(options.GetPageUri(Site), token);
     }
 
     /// <summary>
@@ -93,7 +93,7 @@ public sealed partial class EHentaiClient
         if (imageHash.Length is not 40 || !imageHash.All(char.IsAsciiHexDigit))
             throw new ArgumentException("Expected a hexadecimal SHA-1 image hash.", nameof(imageHash));
         var uri = RequestEncoding.Query(
-            GalleryBaseUri,
+            GallerySites.BaseUri(Site),
             new HashSearchQuery(imageHash),
             EmakiJsonSerializerContext.Default.HashSearchQuery);
         return SearchPageAsync(uri, token);
@@ -114,7 +114,12 @@ public sealed partial class EHentaiClient
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
         if (fileName.IndexOfAny(['/', '\\', '\r', '\n', '"']) >= 0)
             throw new ArgumentException("Expected a file name without a path.", nameof(fileName));
-        var uploadUri = new Uri("https://upld.e-hentai.org/image_lookup.php");
+        var uploadUri = Site switch
+        {
+            GallerySite.EHentai => new Uri("https://upld.e-hentai.org/image_lookup.php"),
+            GallerySite.ExHentai => new Uri(GallerySites.BaseUri(Site), "upld/image_lookup.php"),
+            _ => throw new ArgumentOutOfRangeException(nameof(Site))
+        };
         var request = new ImageLookupRequest(image, fileName, similar, includeExpunged);
         using var content = request.ToContent();
 
@@ -122,19 +127,21 @@ public sealed partial class EHentaiClient
         if (response.StatusCode is HttpStatusCode.Found or HttpStatusCode.SeeOther)
         {
             if (response.Headers.Location is not { } target || !Uri.TryCreate(uploadUri, target, out var redirect)
-                || !IsSearchPageUri(redirect))
+                || !IsSearchPageUri(redirect) || redirect.IdnHost != GallerySites.BaseUri(Site).IdnHost)
                 throw new InvalidDataException("Image lookup returned an invalid redirect.");
             return await SearchPageAsync(redirect, token).ConfigureAwait(false);
         }
         _ = response.EnsureSuccessStatusCode();
-        if (response.RequestMessage?.RequestUri is not { } resultUri || !IsSearchPageUri(resultUri))
+        if (response.RequestMessage?.RequestUri is not { } resultUri || !IsSearchPageUri(resultUri)
+            || resultUri.IdnHost != GallerySites.BaseUri(Site).IdnHost)
             throw new InvalidDataException("Image lookup did not return a gallery search page.");
         var document = await ReadSiteDocumentAsync(response, token).ConfigureAwait(false);
         return await ReadSearchPageAsync(document, resultUri, new HashSet<GalleryId>(), token).ConfigureAwait(false);
     }
 
-    private static bool IsSearchPageUri(Uri uri) => GalleryId.IsGalleryHost(uri) && uri.Scheme == Uri.UriSchemeHttps
-        && uri.AbsolutePath is "/" or "/popular" or "/watched" or "/favorites.php" or "/toplist.php";
+    private static bool IsSearchPageUri(Uri uri) => GallerySites.TryGetSite(uri, out var site) && uri.Scheme == Uri.UriSchemeHttps
+        && (uri.AbsolutePath is "/" or "/popular" or "/watched" or "/favorites.php"
+            || site is GallerySite.EHentai && uri.AbsolutePath is "/toplist.php");
 
     private async Task<GallerySearchPage> ReadSearchPageAsync(
         HtmlDocument document,
@@ -184,7 +191,7 @@ public sealed partial class EHentaiClient
             var href = anchor?.GetAttributeValue("href", "");
             return !string.IsNullOrWhiteSpace(href)
                 && Uri.TryCreate(pageUri, HtmlEntity.DeEntitize(href), out var uri)
-                && IsSearchPageUri(uri) && pageUri.AbsolutePath == uri.AbsolutePath ? uri : null;
+                && IsSearchPageUri(uri) && pageUri.IdnHost == uri.IdnHost && pageUri.AbsolutePath == uri.AbsolutePath ? uri : null;
         }
     }
 }

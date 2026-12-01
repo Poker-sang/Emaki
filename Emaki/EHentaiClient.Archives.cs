@@ -6,7 +6,6 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Web;
 using Emaki.Net;
 using Emaki.Net.Requests;
 using HtmlAgilityPack;
@@ -19,7 +18,7 @@ public sealed partial class EHentaiClient
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id.Gid);
         var uri = RequestEncoding.Query(
-            new Uri(GalleryBaseUri, "gallerytorrents.php"),
+            new Uri(GallerySites.BaseUri(id.Site), "gallerytorrents.php"),
             new GalleryQuery(id.Gid, id.Token),
             EmakiJsonSerializerContext.Default.GalleryQuery);
         var document = await GetDocumentAsync(uri, token).ConfigureAwait(false);
@@ -32,7 +31,7 @@ public sealed partial class EHentaiClient
                 continue;
             var download = ReadMediaUri(uri, anchor, "href");
             if (download is null || download.UserInfo.Length > 0 || !download.IsDefaultPort ||
-                !(GalleryId.IsGalleryHost(download) || download.IdnHost is "ehtracker.org" or "www.ehtracker.org"))
+                !(GallerySites.TryGetSite(download, out _) || download.IdnHost is "ehtracker.org" or "www.ehtracker.org"))
                 throw new InvalidDataException("Invalid gallery torrent link.");
             var hash = TorrentHash.Match(download.AbsolutePath).Groups[1].Value;
             var cells = form.Descendants("td").ToArray();
@@ -120,23 +119,28 @@ public sealed partial class EHentaiClient
         if (!IsArchiveDownloadHost(continueUri))
             throw new ArgumentException("Expected an E-Hentai archive continuation URL.", nameof(continueUri));
         // H@H archive hosts serve signed links and do not require the gallery account's credentials.
-        var http = GalleryId.IsGalleryHost(continueUri) ? _apiClient : _imageClient;
+        var http = GallerySites.TryGetSite(continueUri, out _) ? _apiClient : _imageClient;
         var document = new HtmlDocument();
         document.LoadHtml(await http.GetStringAsync(continueUri, token).ConfigureAwait(false));
         ThrowOnArchiveError(document);
         var anchor = document.GetElementbyId("db")?.SelectSingleNode("./p/a[@href]");
         if (anchor is null || ReadMediaUri(continueUri, anchor, "href") is not { } link || !IsArchiveDownloadHost(link))
             throw new InvalidDataException("Missing or invalid archive download link.");
-        var query = HttpUtility.ParseQueryString(link.Query);
-        query.Remove("autostart");
-        query["start"] ??= "1";
-        return new UriBuilder(link) { Query = query.ToString() }.Uri;
+        // The archive server signs its own parameters. Preserve their order, escaping and duplicates.
+        var fields = link.Query.Length > 1 ? link.Query[1..].Split('&').ToList() : [];
+        fields.RemoveAll(field => IsParameter(field, "autostart"));
+        if (!fields.Any(field => IsParameter(field, "start")))
+            fields.Add("start=1");
+        return new UriBuilder(link) { Query = string.Join('&', fields) }.Uri;
+
+        static bool IsParameter(string field, string name) =>
+            field.Equals(name, StringComparison.OrdinalIgnoreCase) || field.StartsWith(name + "=", StringComparison.OrdinalIgnoreCase);
     }
 
     private static void RequireArchiver(Uri uri)
     {
         ArgumentNullException.ThrowIfNull(uri);
-        if (!GalleryId.IsGalleryHost(uri) || uri.Scheme != "https" || uri.AbsolutePath != "/archiver.php")
+        if (!GallerySites.TryGetSite(uri, out _) || uri.Scheme != "https" || uri.AbsolutePath != "/archiver.php")
             throw new ArgumentException("Expected a secure E-Hentai archiver.php URL.", nameof(uri));
     }
 
@@ -147,7 +151,8 @@ public sealed partial class EHentaiClient
         if (uri.IdnHost.EndsWith(".hath.network", StringComparison.Ordinal))
             return true;
         return uri.Scheme == "https" && uri.IsDefaultPort
-            && (uri.IdnHost == "e-hentai.org" || uri.IdnHost.EndsWith(".e-hentai.org", StringComparison.Ordinal));
+            && (GallerySites.TryGetSite(uri, out _) || uri.IdnHost.EndsWith(".e-hentai.org", StringComparison.Ordinal)
+                || uri.IdnHost.EndsWith(".exhentai.org", StringComparison.Ordinal));
     }
 
     private static GalleryArchive ParseArchive(Uri uri, HtmlDocument document)

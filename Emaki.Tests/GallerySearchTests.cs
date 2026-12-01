@@ -120,6 +120,73 @@ public sealed class GallerySearchTests
         new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, mediaType) };
 
     [TestMethod]
+    public async Task SelectedSiteOwnsSearchResultsAndCursorsWhileRankingsUseTheSharedHost()
+    {
+        var requests = new List<string>();
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            var uri = request.RequestUri!;
+            requests.Add(uri.Host + uri.PathAndQuery);
+            return Task.FromResult(uri.AbsolutePath switch
+            {
+                "/api.php" => Response("""
+                    {"gmetadata":[{"gid":42,"token":"0123456789","title":"Gallery","filecount":"1"}]}
+                    """, "application/json"),
+                "/watched" => Response("""
+                    <div class="itg"><a href="/g/42/0123456789/">Gallery</a></div>
+                    <a id="uprev" href="https://e-hentai.org/watched?prev=45"></a>
+                    <a id="unext" href="?next=40"></a>
+                    """, "text/html"),
+                _ => Response("<div class='itg'></div>", "text/html")
+            });
+        }));
+        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        var page = await client.SearchPageAsync(new GallerySearchOptions { List = GalleryList.Watched });
+        var gallery = page.Galleries.Single();
+        Assert.AreEqual(GallerySite.ExHentai, gallery.Site);
+        Assert.AreEqual("exhentai.org", gallery.WebsiteUri.Host);
+        Assert.IsNull(page.PreviousPage);
+        Assert.AreEqual("https://exhentai.org/watched?next=40", page.NextPage!.AbsoluteUri);
+        _ = await client.LookupImageAsync(new string('a', 40));
+        _ = await client.GetRanklistAsync(GalleryRankPeriod.Day);
+        CollectionAssert.AreEqual(new[]
+        {
+            "exhentai.org/watched", "api.e-hentai.org/api.php", $"exhentai.org/?f_shash={new string('a', 40)}",
+            "e-hentai.org/toplist.php?tl=15&p=0"
+        }, requests);
+    }
+
+    [TestMethod]
+    [DataRow("https://exhentai.org/?f_shash=abc", true)]
+    [DataRow("https://e-hentai.org/?f_shash=abc", false)]
+    [DataRow("https://exhentai.org.example/?f_shash=abc", false)]
+    public async Task ExImageLookupSubmitsOnceAndFollowsItsOwnResult(string location, bool accepted)
+    {
+        var posts = 0;
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                ++posts;
+                Assert.AreEqual("https://exhentai.org/upld/image_lookup.php", request.RequestUri!.AbsoluteUri);
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = new Uri(location);
+                return Task.FromResult(redirect);
+            }
+            Assert.IsTrue(accepted);
+            Assert.AreEqual(location, request.RequestUri!.AbsoluteUri);
+            return Task.FromResult(Response("<p>No hits found</p>", "text/html"));
+        }));
+        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        var result = client.LookupImageAsync(new byte[] { 1 }, "photo.png");
+        if (accepted)
+            Assert.IsEmpty((await result).Galleries);
+        else
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => result);
+        Assert.AreEqual(1, posts);
+    }
+
+    [TestMethod]
     public async Task MapsStructuredWatchedFiltersAndPreservesBothNavigationLinks()
     {
         var options = new GallerySearchOptions

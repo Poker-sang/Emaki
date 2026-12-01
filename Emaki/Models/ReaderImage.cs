@@ -8,6 +8,8 @@ namespace Emaki;
 /// </summary>
 public sealed class ReaderImage
 {
+    internal GallerySite? Site { get; init; }
+
     public required Uri Uri { get; init; }
 
     public string? FileName { get; init; }

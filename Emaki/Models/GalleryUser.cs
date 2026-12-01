@@ -21,9 +21,9 @@ internal sealed record GalleryUser(string Name, Uri WebsiteUri) : IUser
 
     public IReadOnlyDictionary<string, object> AdditionalInfo => ReadOnlyDictionary<string, object>.Empty;
 
-    public static GalleryUser FromArtistTag(string name) =>
-        new(name, new Uri(EHentaiClient.GalleryBaseUri, $"tag/artist:{Uri.EscapeDataString(name)}"));
+    public static GalleryUser FromArtistTag(string name, GallerySite site) =>
+        new(name, new Uri(GallerySites.BaseUri(site), $"tag/artist:{Uri.EscapeDataString(name)}"));
 
-    public static GalleryUser FromUploader(string name) =>
-        new(name, new Uri(EHentaiClient.GalleryBaseUri, $"uploader/{Uri.EscapeDataString(name)}"));
+    public static GalleryUser FromUploader(string name, GallerySite site) =>
+        new(name, new Uri(GallerySites.BaseUri(site), $"uploader/{Uri.EscapeDataString(name)}"));
 }

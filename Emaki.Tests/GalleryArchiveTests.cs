@@ -109,12 +109,15 @@ public sealed class GalleryArchiveTests
     }
 
     [TestMethod]
-    public async Task TorrentListReturnsDownloadLinkAndMagnetForTheSameHash()
+    [DataRow(GallerySite.EHentai, "e-hentai.org")]
+    [DataRow(GallerySite.ExHentai, "exhentai.org")]
+    public async Task TorrentListReturnsDownloadLinkAndMagnetForTheSameHash(GallerySite site, string host)
     {
         const string hash = "0123456789abcdef0123456789abcdef01234567";
         using var http = new HttpClient(new StubHandler((request, _) =>
         {
             Assert.AreEqual("/gallerytorrents.php?gid=42&t=0123456789", request.RequestUri!.PathAndQuery);
+            Assert.AreEqual(host, request.RequestUri.Host);
             return Task.FromResult(Reply($"""
                 <div id="torrentinfo"><div><form><div><table>
                 <tr><td><span>Posted:</span><span style="color:red">2024-01-03</span></td><td>Size: 64 MB</td><td>Seeds: 15</td><td>Peers: 2</td><td>Downloads: 1,024</td></tr>
@@ -123,7 +126,7 @@ public sealed class GalleryArchiveTests
                 """));
         }));
         using var client = new EHentaiClient(http, http);
-        var listing = (await client.GetTorrentsAsync(new GalleryId(42, "0123456789"))).Single();
+        var listing = (await client.GetTorrentsAsync(new GalleryId(42, "0123456789", site))).Single();
         Assert.AreEqual("The archive", listing.Name);
         Assert.AreEqual(15, listing.Seeds);
         Assert.AreEqual(2, listing.Peers);
@@ -136,4 +139,31 @@ public sealed class GalleryArchiveTests
     }
 
     private static HttpResponseMessage Reply(string html) => new(HttpStatusCode.OK) { Content = new StringContent(html) };
+
+    [TestMethod]
+    public async Task ExArchiveKeepsItsOriginAndOpaqueDownloadParameters()
+    {
+        var archive = new Uri("https://exhentai.org/archiver.php?gid=42&token=0123456789");
+        var writes = 0;
+        using var api = new HttpClient(new StubHandler((request, _) =>
+        {
+            Assert.AreEqual("exhentai.org", request.RequestUri!.Host);
+            if (request.Method == HttpMethod.Post)
+            {
+                ++writes;
+                Assert.AreEqual(archive, request.RequestUri);
+                return Task.FromResult(Reply("<div id='continue'><a href='/ready?ticket=ab%2B'>Continue</a></div>"));
+            }
+            Assert.AreEqual("/ready?ticket=ab%2B", request.RequestUri.PathAndQuery);
+            return Task.FromResult(Reply("<div id='db'><p><a href='file?sig=a%2Bb&amp;k=x%20y&amp;k=z&amp;autostart=1'>Get</a></p></div>"));
+        }));
+        using var media = new HttpClient(new StubHandler((_, _) => throw new AssertFailedException("Unexpected media request.")));
+        using var client = new EHentaiClient(api, media);
+        var ready = await client.UnlockArchiveAsync(archive, GalleryArchiveFormat.Original);
+        var file = await client.GetArchiveDownloadUriAsync(ready.ContinueUri!);
+        Assert.AreEqual("https://exhentai.org/file?sig=a%2Bb&k=x%20y&k=z&start=1", file.AbsoluteUri);
+        Assert.AreEqual(1, writes);
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => client.CancelArchiveAsync(new Uri("https://exhentai.org.evil.example/archiver.php")));
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => client.GetArchiveDownloadUriAsync(new Uri("https://evil.example@exhentai.org/ready")));
+    }
 }

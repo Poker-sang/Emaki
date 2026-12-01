@@ -9,13 +9,14 @@ namespace Emaki;
 /// </summary>
 public sealed partial class GalleryApiSession
 {
-    private GalleryApiSession(long userId, string key) => (UserId, Key) = (userId, key);
+    private GalleryApiSession(long userId, string key, GallerySite site) => (UserId, Key, Site) = (userId, key, site);
 
     public long UserId { get; }
+    public GallerySite Site { get; }
 
     internal string Key { get; }
 
-    internal static GalleryApiSession? Parse(HtmlDocument document, long fallbackUserId = 0)
+    internal static GalleryApiSession? Parse(HtmlDocument document, long fallbackUserId = 0, GallerySite site = GallerySite.EHentai)
     {
         var userId = fallbackUserId;
         string? key = null;
@@ -27,7 +28,7 @@ public sealed partial class GalleryApiSession
             if (KeyAssignment.Match(source) is { Success: true } credential)
                 key = credential.Groups[1].Value;
         }
-        return userId > 0 && key is not null ? new(userId, key) : null;
+        return userId > 0 && key is not null ? new(userId, key, site) : null;
     }
 
     [GeneratedRegex("""\bapiuid\s*=\s*['"]?(\d+)\b""")]

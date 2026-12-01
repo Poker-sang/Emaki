@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Runtime.ExceptionServices;
 using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -15,17 +18,91 @@ namespace Emaki;
 
 public sealed partial class EHentaiClient
 {
+    public Task<GalleryDetails> GetGalleryDetailsAsync(
+        Gallery gallery,
+        bool allComments = false,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(gallery);
+        return GetGalleryDetailsAsync(new GalleryId(gallery.Gid, gallery.GalleryToken, gallery.Site), allComments, token);
+    }
+
     public async Task<GalleryDetails> GetGalleryDetailsAsync(
         GalleryId id,
         bool allComments = false,
         CancellationToken token = default)
+    {
+        var (resolved, document) = await GetRoutedGalleryDocumentAsync(id, allComments, token).ConfigureAwait(false);
+        return ParseGalleryDetails(resolved, document);
+    }
+
+    private async Task<(GalleryId Id, HtmlDocument Document)> GetRoutedGalleryDocumentAsync(
+        GalleryId id,
+        bool allComments,
+        CancellationToken token)
+    {
+        var useFallback = id.Site == GallerySite.ExHentai ? PreferEHentai : CanUseExHentai;
+        if (!useFallback)
+            return (id, await GetGalleryDocumentAsync(id, allComments, token).ConfigureAwait(false));
+
+        var first = new GalleryId(id.Gid, id.Token, GallerySite.EHentai);
+        try
+        {
+            return (first, await GetGalleryDocumentAsync(first, allComments, token).ConfigureAwait(false));
+        }
+        catch (HttpRequestException firstError) when (GalleryIsMissing(firstError))
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var second = new GalleryId(id.Gid, id.Token, GallerySite.ExHentai);
+                return (second, await GetGalleryDocumentAsync(second, allComments, token).ConfigureAwait(false));
+            }
+            catch (HttpRequestException secondError) when (GalleryIsMissing(secondError))
+            {
+                token.ThrowIfCancellationRequested();
+                ExceptionDispatchInfo.Throw(firstError);
+                throw;
+            }
+        }
+    }
+
+    private static bool GalleryIsMissing(HttpRequestException error) =>
+        error.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone;
+
+    private async Task<HtmlDocument> GetGalleryDocumentAsync(
+        GalleryId id,
+        bool allComments,
+        CancellationToken token)
     {
         var uri = DetailsUri(id);
         var detailsUri = RequestEncoding.Query(
             uri,
             new GalleryDetailsQuery(ShowAllComments: allComments ? 1 : null),
             EmakiJsonSerializerContext.Default.GalleryDetailsQuery);
-        var document = await GetDocumentAsync(detailsUri, token).ConfigureAwait(false);
+        using var response = await _apiClient.GetAsync(detailsUri, token).ConfigureAwait(false);
+        var document = await ReadSiteDocumentAsync(response, token).ConfigureAwait(false);
+        if (response.RequestMessage?.RequestUri is { } location
+            && (!GalleryId.TryParse(location.AbsoluteUri, out var actual) || actual != id))
+            throw new InvalidDataException("The response did not come from the requested gallery.");
+        if (document.GetElementbyId("gn") is null && document.GetElementbyId("gdt") is null)
+        {
+            var message = document.DocumentNode.Descendants("div")
+                .Where(node => node.HasClass("d"))
+                .SelectMany(node => node.Elements("p"))
+                .Select(SiteText)
+                .FirstOrDefault(text => text?.StartsWith("This gallery is unavailable", StringComparison.OrdinalIgnoreCase) is true
+                    || text?.StartsWith("This gallery has been removed", StringComparison.OrdinalIgnoreCase) is true
+                    || text?.StartsWith("This gallery has been deleted", StringComparison.OrdinalIgnoreCase) is true);
+            if (message is not null)
+                throw new HttpRequestException(message, null, HttpStatusCode.NotFound);
+        }
+        return document;
+    }
+
+    private static GalleryDetails ParseGalleryDetails(GalleryId id, HtmlDocument document)
+    {
+        var uri = DetailsUri(id);
         var title = SiteText(document.GetElementbyId("gn"))
             ?? throw new InvalidDataException("The response did not contain a gallery title.");
         var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -68,7 +145,7 @@ public sealed partial class EHentaiClient
             comments,
             ReadGalleryPopup(document, uri, "/archiver.php"),
             ReadGalleryPopup(document, uri, "/gallerytorrents.php"),
-            GalleryApiSession.Parse(document))
+            GalleryApiSession.Parse(document, site: id.Site))
         {
             Category = SiteText(document.GetElementbyId("gdc")),
             Parent = parent,
@@ -94,12 +171,13 @@ public sealed partial class EHentaiClient
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(halfStars, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(halfStars, 10);
+        EnsureGallerySession(id, session);
         var request = new RateGalleryRequest(id, session, halfStars);
         var result = await PostApiAsync(
             request,
             EmakiJsonSerializerContext.Default.RateGalleryRequest,
             EmakiJsonSerializerContext.Default.RateGalleryResponse,
-            token).ConfigureAwait(false);
+            token, site: id.Site).ConfigureAwait(false);
         return result.GetRating();
     }
 
@@ -111,12 +189,13 @@ public sealed partial class EHentaiClient
         CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
+        EnsureGallerySession(id, session);
         var request = new VoteTagRequest(id, session, tag, upvote);
         _ = await PostApiAsync(
             request,
             EmakiJsonSerializerContext.Default.VoteTagRequest,
             EmakiJsonSerializerContext.Default.ApiResponse,
-            token).ConfigureAwait(false);
+            token, site: id.Site).ConfigureAwait(false);
     }
 
     public async Task<int> VoteCommentAsync(
@@ -127,12 +206,13 @@ public sealed partial class EHentaiClient
         CancellationToken token = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(commentId);
+        EnsureGallerySession(id, session);
         var request = new VoteCommentRequest(id, session, commentId, upvote);
         var result = await PostApiAsync(
             request,
             EmakiJsonSerializerContext.Default.VoteCommentRequest,
             EmakiJsonSerializerContext.Default.VoteCommentResponse,
-            token).ConfigureAwait(false);
+            token, site: id.Site).ConfigureAwait(false);
         return result.Score ?? throw new InvalidDataException("Invalid comment_score in the API response.");
     }
 
@@ -144,7 +224,7 @@ public sealed partial class EHentaiClient
             request,
             EmakiJsonSerializerContext.Default.SuggestTagsRequest,
             EmakiJsonSerializerContext.Default.SuggestTagsResponse,
-            token).ConfigureAwait(false);
+            token, site: Site).ConfigureAwait(false);
         var tags = result.Tags ?? throw new InvalidDataException("The tag suggestions response did not contain its tags.");
         return tags.Values.Select(tag => tag is { Name: { } name }
             ? new GalleryTagSuggestion(tag.Namespace ?? "", name)
@@ -184,13 +264,21 @@ public sealed partial class EHentaiClient
         var response = await PostSiteFormAsync(DetailsUri(id), request, typeInfo, token).ConfigureAwait(false);
         if (response.DocumentNode.Descendants("p").FirstOrDefault(p => p.HasClass("br")) is { } error && SiteText(error) is { } message)
             throw new InvalidDataException(message);
-        return (await GetGalleryDetailsAsync(id, true, token).ConfigureAwait(false)).Comments;
+        var document = await GetGalleryDocumentAsync(id, true, token).ConfigureAwait(false);
+        return ParseGalleryDetails(id, document).Comments;
+    }
+
+    private static void EnsureGallerySession(GalleryId id, GalleryApiSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        if (session.Site != id.Site)
+            throw new ArgumentException("Use an API session issued by the gallery's site.", nameof(session));
     }
 
     private static Uri DetailsUri(GalleryId id)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id.Gid);
-        return new Uri(GalleryBaseUri, $"g/{id}/");
+        return id.WebsiteUri;
     }
 
     private static int? ParseSiteNumber(string? text) =>
@@ -265,8 +353,8 @@ public sealed partial class EHentaiClient
                 .Prepend(anchor.GetAttributeValue("href", ""));
             foreach (var candidate in candidates)
                 if (Uri.TryCreate(gallery, HtmlEntity.DeEntitize(candidate), out var uri)
-                    && GalleryId.IsGalleryHost(uri) && uri.AbsolutePath == expectedPath)
-                    return new Uri(GalleryBaseUri, uri.PathAndQuery);
+                    && GalleryId.IsGalleryHost(uri) && uri.IdnHost == gallery.IdnHost && uri.AbsolutePath == expectedPath)
+                    return new Uri(gallery, uri.PathAndQuery);
         }
         return null;
     }

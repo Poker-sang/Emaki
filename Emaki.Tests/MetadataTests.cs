@@ -17,6 +17,30 @@ namespace Emaki.Tests;
 public sealed class MetadataTests
 {
     [TestMethod]
+    public async Task SharedMetadataApiPreservesTheSiteOfEachInput()
+    {
+        using var http = new HttpClient(new StubHandler(async (request, token) =>
+        {
+            Assert.AreEqual("https://api.e-hentai.org/api.php", request.RequestUri!.AbsoluteUri);
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            return JsonResponse(json.RootElement.GetProperty("method").GetString() == "gdata"
+                ? """{"gmetadata":[{"gid":42,"token":"0123456789","title":"Sample","filecount":1}]}"""
+                : """{"tokenlist":[{"gid":42,"token":"0123456789"}]}""");
+        }));
+        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        var eh = new GalleryId(42, "0123456789");
+        var ex = new GalleryId(42, "0123456789", GallerySite.ExHentai);
+        var galleries = await client.GetGalleriesAsync([ex, eh, ex]);
+        CollectionAssert.AreEqual(new[] { ex, eh, ex }, galleries.Select(g => g.Identifier).ToArray());
+        Assert.AreSame(galleries[0], galleries[2]);
+        var ids = await client.ResolveGalleryIdsAsync([
+            new Uri("https://exhentai.org/s/aaaaaaaaaa/42-1"),
+            new Uri("https://e-hentai.org/s/aaaaaaaaaa/42-1")
+        ]);
+        CollectionAssert.AreEqual(new[] { ex, eh }, ids.ToArray());
+    }
+
+    [TestMethod]
     public async Task TokenRequestsBatchDistinctReaderLinksAndPreserveRepetitions()
     {
         var sizes = new List<int>();

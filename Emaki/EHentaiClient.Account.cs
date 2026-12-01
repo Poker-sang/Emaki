@@ -16,7 +16,7 @@ namespace Emaki;
 public sealed partial class EHentaiClient
 {
     private static readonly Uri _Forums = new("https://forums.e-hentai.org/index.php");
-    private static readonly Uri _Settings = new("https://e-hentai.org/uconfig.php");
+    private Uri SettingsUri => new(GallerySites.BaseUri(Site), "uconfig.php");
     private static readonly Uri _AccountHome = new("https://e-hentai.org/home.php");
 
     /// <summary>
@@ -75,7 +75,7 @@ public sealed partial class EHentaiClient
     }
 
     public async Task<SiteSettings> GetSiteSettingsAsync(CancellationToken token = default) =>
-        ReadSettings(await GetDocumentAsync(_Settings, token).ConfigureAwait(false));
+        ReadSettings(await GetDocumentAsync(SettingsUri, token).ConfigureAwait(false));
 
     public async Task<SiteSettings> CreateSiteProfileAsync(string name, CancellationToken token = default)
     {
@@ -83,7 +83,7 @@ public sealed partial class EHentaiClient
         var existing = await GetSiteSettingsAsync(token).ConfigureAwait(false);
         var profile = existing.Profiles.FirstOrDefault(p => p.IsSelected) ?? existing.Profiles.First();
         var request = new CreateSiteProfileRequest(name, profile.Id);
-        var document = await PostSiteFormAsync(_Settings, request, EmakiJsonSerializerContext.Default.CreateSiteProfileRequest, token)
+        var document = await PostSiteFormAsync(SettingsUri, request, EmakiJsonSerializerContext.Default.CreateSiteProfileRequest, token)
             .ConfigureAwait(false);
         var result = ReadSettings(document);
         if (!result.Profiles.Any(p => p.Name == name && existing.Profiles.All(old => old.Id != p.Id)))

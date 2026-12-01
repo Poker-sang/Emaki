@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -28,6 +29,185 @@ public sealed class GalleryDetailsTests
         <div class="c4"><a>Edit</a></div><div class="c5 nosel">Score <span>+2</span></div></div>
         <div class="c6" id="comment_12">A &amp; B <b>test</b></div></div></div>
         """;
+
+    [TestMethod]
+    [DataRow(GallerySite.ExHentai, GallerySite.EHentai, true, true, "e-hentai.org", GallerySite.EHentai)]
+    [DataRow(GallerySite.ExHentai, GallerySite.EHentai, true, false, "e-hentai.org,exhentai.org", GallerySite.ExHentai)]
+    [DataRow(GallerySite.ExHentai, GallerySite.EHentai, false, true, "exhentai.org", GallerySite.ExHentai)]
+    [DataRow(GallerySite.EHentai, GallerySite.ExHentai, false, false, "e-hentai.org,exhentai.org", GallerySite.ExHentai)]
+    public async Task DetailRoutesReportTheSiteThatAnswered(
+        GallerySite input,
+        GallerySite configured,
+        bool preferEH,
+        bool availableOnEH,
+        string expectedHosts,
+        GallerySite expectedSite)
+    {
+        var hosts = new List<string>();
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            hosts.Add(request.RequestUri!.Host);
+            Assert.AreEqual("?hc=1", request.RequestUri.Query);
+            return Task.FromResult(request.RequestUri.Host == "e-hentai.org" && !availableOnEH
+                ? new HttpResponseMessage(HttpStatusCode.Gone)
+                : Reply(DetailPage));
+        }));
+        using var client = new EHentaiClient(http, http) { Site = configured, PreferEHentai = preferEH };
+        var gallery = new Gallery
+        {
+            Site = input,
+            Gid = _gallery.Gid,
+            GalleryToken = _gallery.Token,
+            Title = "Test",
+            PageCount = 1
+        };
+        var details = await client.GetGalleryDetailsAsync(gallery, true);
+        Assert.AreEqual(expectedHosts, string.Join(',', hosts));
+        Assert.AreEqual(expectedSite, details.Id.Site);
+        Assert.AreEqual(expectedSite, details.ApiSession!.Site);
+        Assert.AreEqual(expectedSite, details.Parent?.Site);
+        Assert.AreEqual(expectedSite, details.NewerVersions.Single().Id.Site);
+        Assert.AreEqual(hosts[^1], details.ArchiveUri!.Host);
+    }
+
+    [TestMethod]
+    [DataRow(403, "")]
+    [DataRow(429, "")]
+    [DataRow(509, "")]
+    [DataRow(500, "")]
+    [DataRow(200, "<div>Your IP address is temporarily banned</div>")]
+    [DataRow(200, "<input type='password'>")]
+    [DataRow(200, "<div id='gn'> </div>")]
+    public async Task AccessErrorsAndMalformedDetailsStayOnTheFirstSite(int code, string content)
+    {
+        var hosts = new List<string>();
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            hosts.Add(request.RequestUri!.Host);
+            var response = Reply(content);
+            response.StatusCode = (HttpStatusCode) code;
+            return Task.FromResult(response);
+        }));
+        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        if (code != 200)
+            await Assert.ThrowsExactlyAsync<HttpRequestException>(() => client.GetGalleryDetailsAsync(_gallery));
+        else if (content.Contains("password", StringComparison.Ordinal))
+            await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() => client.GetGalleryDetailsAsync(_gallery));
+        else
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => client.GetGalleryDetailsAsync(_gallery));
+        Assert.AreEqual("e-hentai.org", string.Join(',', hosts));
+    }
+
+    [TestMethod]
+    public async Task MissingGalleryHtmlFallsBackOnlyWithAnExSession()
+    {
+        var hosts = new List<string>();
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            hosts.Add(request.RequestUri!.Host);
+            return Task.FromResult(Reply(request.RequestUri.Host == "exhentai.org"
+                ? DetailPage
+                : "<div class='d'><p>This gallery is unavailable.</p></div>"));
+        }));
+        using var publicClient = new EHentaiClient(http, http);
+        var error = await Assert.ThrowsExactlyAsync<HttpRequestException>(() => publicClient.GetGalleryDetailsAsync(_gallery));
+        Assert.AreEqual(HttpStatusCode.NotFound, error.StatusCode);
+        using var memberClient = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        Assert.AreEqual(GallerySite.ExHentai, (await memberClient.GetGalleryDetailsAsync(_gallery)).Id.Site);
+        Assert.AreEqual("e-hentai.org,e-hentai.org,exhentai.org", string.Join(',', hosts));
+    }
+
+    [TestMethod]
+    public async Task CancellationPreventsFallbackAfterAFirstSiteMiss()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var hosts = new List<string>();
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            hosts.Add(request.RequestUri!.Host);
+            cancellation.Cancel();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }));
+        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        await Assert.ThrowsAsync<OperationCanceledException>(() => client.GetGalleryDetailsAsync(_gallery, token: cancellation.Token));
+        Assert.AreEqual("e-hentai.org", string.Join(',', hosts));
+    }
+
+    [TestMethod]
+    public async Task BothMissingSitesPreserveTheFirstError()
+    {
+        var hosts = new List<string>();
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            hosts.Add(request.RequestUri!.Host);
+            return Task.FromResult(new HttpResponseMessage(
+                request.RequestUri.Host == "e-hentai.org" ? HttpStatusCode.Gone : HttpStatusCode.NotFound));
+        }));
+        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        var error = await Assert.ThrowsExactlyAsync<HttpRequestException>(() => client.GetGalleryDetailsAsync(_gallery));
+        Assert.AreEqual(HttpStatusCode.Gone, error.StatusCode);
+        Assert.AreEqual("e-hentai.org,exhentai.org", string.Join(',', hosts));
+    }
+
+    [TestMethod]
+    public async Task TransportFailureAndMissingWriteAreNotRetried()
+    {
+        var requests = new List<string>();
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            requests.Add($"{request.Method} {request.RequestUri!.Host}");
+            if (request.Method == HttpMethod.Get)
+                throw new HttpRequestException("Connection reset.");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }));
+        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        await Assert.ThrowsExactlyAsync<HttpRequestException>(() => client.GetGalleryDetailsAsync(_gallery));
+        await Assert.ThrowsExactlyAsync<HttpRequestException>(() => client.PostCommentAsync(_gallery, "test"));
+        Assert.AreEqual("GET e-hentai.org,POST e-hentai.org", string.Join(',', requests));
+    }
+
+    [TestMethod]
+    public async Task WritesStayOnTheChosenSiteAndKeysStayWithTheirIssuer()
+    {
+        var writes = new List<string>();
+        var reads = new List<string>();
+        using var http = new HttpClient(new StubHandler(async (request, token) =>
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                reads.Add(request.RequestUri!.Host);
+                return Reply(DetailPage);
+            }
+            writes.Add(request.RequestUri!.AbsoluteUri);
+            if (request.RequestUri.Host == "api.e-hentai.org")
+                return Reply("""{"comment_score":5}""");
+            if (request.RequestUri.AbsolutePath == "/api.php")
+            {
+                using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+                return Reply(json.RootElement.GetProperty("method").GetString() == "tagsuggest" ? """{"tags":[]}""" : "{}");
+            }
+            return Reply("");
+        }));
+        using var client = new EHentaiClient(http, http) { Site = GallerySite.ExHentai };
+        var ex = new GalleryId(_gallery.Gid, _gallery.Token, GallerySite.ExHentai);
+        var ehDetails = await client.GetGalleryDetailsAsync(ex);
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => client.VoteTagAsync(ex, ehDetails.ApiSession!, "test", true));
+        Assert.AreEqual(5, await client.VoteCommentAsync(ehDetails.Id, ehDetails.ApiSession!, 12, true));
+
+        using var direct = new EHentaiClient(http, http) { Site = GallerySite.ExHentai, PreferEHentai = false };
+        var exDetails = await direct.GetGalleryDetailsAsync(ex);
+        await client.VoteTagAsync(ex, exDetails.ApiSession!, "test", true);
+        await client.SuggestTagsAsync("query");
+        await client.PostCommentAsync(ex, "readback");
+        Assert.AreEqual("e-hentai.org,exhentai.org,exhentai.org", string.Join(',', reads));
+        CollectionAssert.AreEqual(new[]
+        {
+            "https://api.e-hentai.org/api.php",
+            "https://exhentai.org/api.php",
+            "https://exhentai.org/api.php",
+            "https://exhentai.org/g/42/0123456789/"
+        }, writes);
+    }
 
     [TestMethod]
     public async Task DetailPageExposesTagsCommentsAndOnlyTheSitePopup()
