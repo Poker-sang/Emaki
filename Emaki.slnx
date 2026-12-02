@@ -7,5 +7,6 @@
         <File Path="README.md" />
     </Folder>
     <Project Path="Emaki/Emaki.csproj" />
+    <Project Path="Emaki.TagTranslation/Emaki.TagTranslation.csproj" />
     <Project Path="Emaki.Tests/Emaki.Tests.csproj" />
 </Solution>

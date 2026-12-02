@@ -66,6 +66,27 @@ if (first.NextPage is { } next)
 
 `GetFavoriteFoldersAsync` 返回收藏夹名称和数量。将 `List` 设为 `GalleryList.Favorites`，并指定 `FavoriteFolder`（0 到 9），即可读取其中的画廊。`GetFavoriteEntryAsync` 读取单个画廊的收藏夹和备注，`SetFavoriteEntryAsync` 支持移动和修改备注，`RemoveFavoriteEntryAsync` 移除收藏。
 
+## 中文标签词库
+
+`Emaki.TagTranslation` 是可单独引用的 .NET 11 类库。第一次调用 `OpenAsync` 时下载 EhTagTranslation 的纯文本词库，后续优先打开本地缓存，可离线使用。调用方提供访问公共词库的 `HttpClient` 和缓存目录。
+
+```csharp
+using Emaki.TagTranslation;
+
+using var httpClient = new HttpClient();
+var store = new TagDatabaseStore(httpClient, cacheDirectory);
+var database = await store.OpenAsync();
+
+var label = database.Find("language", "japanese")?.TranslatedName;
+var suggestions = database.Suggest("日语", namespaceFilter: "language");
+```
+
+`Find` 以 EH 命名空间和原名精确查找。`Suggest` 在内存中匹配英文原名和中文译名。选中候选后，用其 `Namespace` 和 `Name` 创建 `GallerySearchTag` 即可搜索。需要使用网站提供的在线候选时，调用 Emaki 的 `EHentaiClient.SuggestTagsAsync`。
+
+调用 `database = await store.UpdateAsync()` 主动检查上游版本。已有最新版时只检查版本标识，有新版时下载并验证后替换缓存。也可以通过 `TagDatabase.LoadAsync(stream)` 直接加载解压后的 `db.text.json`。
+
+词库由 EhTagTranslation 贡献者维护，文本采用 CC BY-NC-SA 3.0 协议。客户端按需从其发布仓库下载。[译文数据库](https://github.com/EhTagTranslation/Database) · [数据库许可](https://github.com/EhTagTranslation/Database/blob/master/LICENSE.md) · [发布文件](https://github.com/EhTagTranslation/DatabaseReleases)
+
 ## 画廊与账户
 
 | 功能 | 原生入口 |

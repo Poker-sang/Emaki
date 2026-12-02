@@ -4,5 +4,6 @@
     </PropertyGroup>
     <ItemGroup>
         <ProjectReference Include="../Emaki/Emaki.csproj" />
+        <ProjectReference Include="../Emaki.TagTranslation/Emaki.TagTranslation.csproj" />
     </ItemGroup>
 </Project>
