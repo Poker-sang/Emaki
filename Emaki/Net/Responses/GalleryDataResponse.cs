@@ -30,7 +30,8 @@ internal sealed class GalleryDataEntryConverter : JsonConverter<GalleryDataEntry
                 failure.ThrowIfError(failure.Gid);
                 throw new JsonException("The gallery metadata entry contains an invalid error.");
             }
-            properties.Skip();
+            if (!properties.TrySkip())
+                throw new JsonException("Incomplete gallery metadata entry.");
         }
         var gallery = JsonSerializer.Deserialize(ref reader, EmakiJsonSerializerContext.Default.Gallery)
             ?? throw new JsonException("Expected gallery metadata.");

@@ -203,6 +203,24 @@ public sealed class MetadataTests
     }
 
     [TestMethod]
+    public async Task ReadsMetadataEntriesAcrossMultipleJsonBuffers()
+    {
+        var title = new string('x', 32 * 1024);
+        var response = $$"""
+            {"gmetadata":[
+                {"gid":42,"token":"0123456789","tags":["language:japanese"],"title":"First","filecount":1},
+                {"gid":43,"token":"0123456789","title":"{{title}}","filecount":2}
+            ]}
+            """;
+        using var http = new HttpClient(new StubHandler((_, _) => Task.FromResult(JsonResponse(response))));
+        using var client = new EHentaiClient(http, http);
+        var galleries = await client.GetGalleriesAsync([new GalleryId(42, "0123456789"), new GalleryId(43, "0123456789")]);
+
+        Assert.AreEqual("First", galleries[0].Title);
+        Assert.AreEqual(title, galleries[1].Title);
+    }
+
+    [TestMethod]
     public async Task SuccessfulMetadataRequiresTheGalleryFields()
     {
         const string response = """{"gmetadata":[{"gid":42,"token":"0123456789","title":"Gallery"}]}""";
