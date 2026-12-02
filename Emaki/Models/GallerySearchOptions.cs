@@ -42,7 +42,20 @@ public enum GalleryRankPeriod
 /// <summary>
 /// An exact namespace and tag name, such as artist and the artist's name.
 /// </summary>
-public sealed record GallerySearchTag(string Namespace, string Name);
+public sealed record GallerySearchTag(string Namespace, string Name)
+{
+    /// <summary>
+    /// Formats this tag as an exact match for a gallery search expression.
+    /// </summary>
+    public string ToSearchTerm()
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(Namespace);
+        ArgumentException.ThrowIfNullOrWhiteSpace(Name);
+        if (!Namespace.All(char.IsAsciiLetter) || Name.Contains('"'))
+            throw new ArgumentException("Expected a namespace and an unquoted tag name.");
+        return $"{Namespace}:\"{Name}$\"";
+    }
+}
 
 /// <summary>
 /// Filters and position for a site gallery list. Keywords use E-Hentai's search syntax.
@@ -125,14 +138,7 @@ public sealed record GallerySearchOptions
         var terms = new List<string>();
         if (!string.IsNullOrWhiteSpace(Keyword))
             terms.Add(Keyword);
-        foreach (var tag in Tags)
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(tag.Namespace);
-            ArgumentException.ThrowIfNullOrWhiteSpace(tag.Name);
-            if (!tag.Namespace.All(char.IsAsciiLetter) || tag.Name.Contains('"'))
-                throw new ArgumentException("Expected a namespace and an unquoted tag name.", nameof(Tags));
-            terms.Add($"{tag.Namespace}:\"{tag.Name}$\"");
-        }
+        terms.AddRange(Tags.Select(tag => tag.ToSearchTerm()));
         if (Language is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(Language);
