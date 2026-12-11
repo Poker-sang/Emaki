@@ -113,7 +113,7 @@ public sealed partial class EHentaiClient
                 properties[label.TrimEnd(':')] = SiteText(cells[1]) ?? "";
         }
         var tags = document.GetElementbyId("taglist")?.Descendants("div")
-            .Where(node => node.Id.StartsWith("td_", StringComparison.Ordinal))
+            .Where(node => node.Id?.StartsWith("td_", StringComparison.Ordinal) is true)
             .Select(ParseDetailTag).ToArray() ?? [];
         var comments = document.GetElementbyId("cdiv")?.Elements("div")
             .Where(node => node.HasClass("c1")).Select(ParseComment).ToArray() ?? [];
@@ -292,7 +292,7 @@ public sealed partial class EHentaiClient
 
     private static GalleryDetailTag ParseDetailTag(HtmlNode tag)
     {
-        var name = tag.Id[3..].Replace('_', ' ').Split(':', 2);
+        var name = tag.Id![3..].Replace('_', ' ').Split(':', 2);
         var anchor = tag.Descendants("a").FirstOrDefault();
         var confidence = tag.GetAttributeValue("class", "") switch
         {
@@ -313,7 +313,7 @@ public sealed partial class EHentaiClient
     {
         HtmlNode? Part(string name) => comment.Descendants().FirstOrDefault(node => node.HasClass(name));
         var body = Part("c6");
-        if (body is null || !body.Id.StartsWith("comment_", StringComparison.Ordinal)
+        if (body?.Id?.StartsWith("comment_", StringComparison.Ordinal) is not true
             || !long.TryParse(body.Id.AsSpan(8), NumberStyles.None, CultureInfo.InvariantCulture, out var id))
             throw new InvalidDataException("Missing gallery comment identifier.");
         var header = Part("c3");

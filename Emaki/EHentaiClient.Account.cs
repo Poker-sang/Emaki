@@ -168,7 +168,7 @@ public sealed partial class EHentaiClient
 
         static decimal? Balance(HtmlNode form, string unit)
         {
-            var info = form.ParentNode.SelectSingleNode("following-sibling::*[1]");
+            var info = form.ParentNode?.SelectSingleNode("following-sibling::*[1]");
             var match = BalancePattern.Matches(info is null ? "" : AccountText(info))
                 .FirstOrDefault(m => m.Groups[2].Value.Equals(unit, StringComparison.OrdinalIgnoreCase));
             return match is null ? null : ParseSiteAmount(match.Groups[1].Value);

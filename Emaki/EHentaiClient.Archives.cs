@@ -179,8 +179,8 @@ public sealed partial class EHentaiClient
             var panel = form.ParentNode;
             options.Add(new GalleryArchiveOption(
                 code is "org" ? GalleryArchiveFormat.Original : GalleryArchiveFormat.Resampled,
-                SiteText(panel.SelectSingleNode("./p/strong")),
-                SiteText(panel.SelectSingleNode("./div/strong")),
+                SiteText(panel?.SelectSingleNode("./p/strong")),
+                SiteText(panel?.SelectSingleNode("./div/strong")),
                 HtmlEntity.DeEntitize(button?.GetAttributeValue("value", "") ?? ""),
                 button is not null && !button.Attributes.Contains("disabled")));
         }

@@ -103,7 +103,7 @@ public sealed partial class EHentaiClient : IPostFavoriteService
     {
         var document = await GetDocumentAsync(new Uri(GallerySites.BaseUri(Site), "favorites.php"), token).ConfigureAwait(false);
         var boxes = document.DocumentNode.Descendants("div")
-            .Where(node => node.HasClass("fp") && node.ParentNode.HasClass("nosel"))
+            .Where(node => node.HasClass("fp") && node.ParentNode?.HasClass("nosel") is true)
             .ToArray();
         // The last box, when present, is the aggregate link for all favorites.
         if (boxes.Length is not (10 or 11))

@@ -137,7 +137,7 @@ public sealed partial class EHentaiClient
             throw new InvalidDataException("The site did not return the requested tag set.");
         var container = doc.GetElementbyId("usertags_outer") ?? throw new InvalidDataException("The user tag list is missing.");
         var tags = new List<UserTag>();
-        foreach (var row in container.ChildNodes.Where(n => n.Id.StartsWith("usertag_", StringComparison.Ordinal)))
+        foreach (var row in container.ChildNodes.Where(n => n.Id?.StartsWith("usertag_", StringComparison.Ordinal) is true))
         {
             if (row.Id == "usertag_0")
                 continue;

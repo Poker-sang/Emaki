@@ -190,7 +190,7 @@ public sealed partial class EHentaiClient
     {
         var image = anchor.Descendants("img").FirstOrDefault();
         // Modern tiles put the background inside the link. Older small thumbnails wrap the link.
-        var tile = anchor.SelectSingleNode(".//div[@style]") ?? anchor.ParentNode;
+        var tile = anchor.SelectSingleNode(".//div[@style]") ?? anchor.ParentNode ?? anchor;
         var style = HtmlEntity.DeEntitize(tile.GetAttributeValue("style", ""));
         var background = ThumbnailBackground.Match(style);
         var spriteUri = background.Success ? ResolveMediaUri(gridUri, background.Groups["url"].Value.Trim()) : null;
