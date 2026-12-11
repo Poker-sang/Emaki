@@ -154,11 +154,13 @@ public sealed class GallerySearchTests
         Assert.IsNull(page.PreviousPage);
         Assert.AreEqual("https://exhentai.org/watched?next=40", page.NextPage!.AbsoluteUri);
         _ = await client.LookupImageAsync(new string('a', 40));
+        client.Configuration.Site = GallerySite.EHentai;
+        _ = await client.SearchPageAsync(new GallerySearchOptions());
         _ = await client.GetRanklistAsync(GalleryRankPeriod.Day);
         CollectionAssert.AreEqual(new[]
         {
             "exhentai.org/watched", "api.e-hentai.org/api.php", $"exhentai.org/?f_shash={new string('a', 40)}",
-            "e-hentai.org/toplist.php?tl=15&p=0"
+            "e-hentai.org/", "e-hentai.org/toplist.php?tl=15&p=0"
         }, requests);
     }
 
@@ -169,11 +171,13 @@ public sealed class GallerySearchTests
     public async Task ExImageLookupSubmitsOnceAndFollowsItsOwnResult(string location, bool accepted)
     {
         var posts = 0;
+        var configuration = new EmakiConfiguration { Site = GallerySite.ExHentai };
         using var http = new HttpClient(new StubHandler((request, _) =>
         {
             if (request.Method == HttpMethod.Post)
             {
                 ++posts;
+                configuration.Site = GallerySite.EHentai;
                 Assert.AreEqual("https://exhentai.org/upld/image_lookup.php", request.RequestUri!.AbsoluteUri);
                 var redirect = new HttpResponseMessage(HttpStatusCode.Found);
                 redirect.Headers.Location = new Uri(location);
@@ -185,10 +189,7 @@ public sealed class GallerySearchTests
         }));
         using var client = new EHentaiClient(http, http)
         {
-            Configuration = new EmakiConfiguration
-            {
-                Site = GallerySite.ExHentai
-            }
+            Configuration = configuration
         };
         var result = client.LookupImageAsync(new byte[] { 1 }, "photo.png");
         if (accepted)

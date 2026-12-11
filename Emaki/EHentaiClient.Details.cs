@@ -32,16 +32,19 @@ public sealed partial class EHentaiClient
         bool allComments = false,
         CancellationToken token = default)
     {
-        var (resolved, document) = await GetRoutedGalleryDocumentAsync(id, allComments, token).ConfigureAwait(false);
+        var (resolved, document) = await GetRoutedGalleryDocumentAsync(id, allComments, CanTryBothSites(id.Site), token).ConfigureAwait(false);
         return ParseGalleryDetails(resolved, document);
     }
+
+    private bool CanTryBothSites(GallerySite site) =>
+        site is GallerySite.ExHentai ? Configuration.PreferEHentai : CanUseExHentai;
 
     private async Task<(GalleryId Id, HtmlDocument Document)> GetRoutedGalleryDocumentAsync(
         GalleryId id,
         bool allComments,
+        bool useFallback,
         CancellationToken token)
     {
-        var useFallback = id.Site == GallerySite.ExHentai ? Configuration.PreferEHentai : CanUseExHentai;
         if (!useFallback)
             return (id, await GetGalleryDocumentAsync(id, allComments, token).ConfigureAwait(false));
 

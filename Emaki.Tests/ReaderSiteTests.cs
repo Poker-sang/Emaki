@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
+using Emaki.Net;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Misaki;
 
@@ -12,6 +13,27 @@ namespace Emaki.Tests;
 [TestClass]
 public sealed class ReaderSiteTests
 {
+    [TestMethod]
+    public async Task RawDownloadsUseTheCurrentSiteUnlessTheUrlOrRequestNamesItsOrigin()
+    {
+        var configuration = new EmakiConfiguration();
+        var referrers = new List<string>();
+        using var http = new HttpClient(new ImageReferrerHandler(() => configuration.Site, new StubHandler((request, _) =>
+        {
+            referrers.Add(request.Headers.Referrer!.Host);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        })));
+        const string cdn = "https://images.example/file.jpg";
+        _ = await http.GetByteArrayAsync(cdn);
+        configuration.Site = GallerySite.ExHentai;
+        _ = await http.GetByteArrayAsync(cdn);
+        _ = await http.GetByteArrayAsync("https://e-hentai.org/fullimg/42/1/file");
+        using var request = new HttpRequestMessage(HttpMethod.Get, cdn);
+        request.Headers.Referrer = new Uri("https://reader.example/");
+        using var response = await http.SendAsync(request);
+        CollectionAssert.AreEqual(new[] { "e-hentai.org", "exhentai.org", "e-hentai.org", "reader.example" }, referrers);
+    }
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
@@ -196,6 +218,13 @@ public sealed class ReaderSiteTests
         var explicitPage = await client.GetPageAsync(gallery, new Uri("https://exhentai.org/s/aaaaaaaaaa/42-1"));
         var indexedPage = await client.GetPageAsync(gallery, 0);
 
+        client.Configuration.PreferEHentai = false;
+        var switched = await client.GetReaderPageAsync(gallery, 0);
+        client.Configuration.PreferEHentai = true;
+        var restored = await client.GetReaderPageAsync(gallery, 0);
+        Assert.AreEqual("exhentai.org", switched.Uri.Host);
+        Assert.AreEqual("e-hentai.org", restored.Uri.Host);
+
         Assert.AreEqual(new Uri("https://exhentai.org/ex-thumb.jpg"), Assert.IsInstanceOfType<FileSource>(explicitPage.Previews[0]).Uri);
         Assert.AreEqual(new Uri("https://e-hentai.org/eh-thumb.jpg"), Assert.IsInstanceOfType<FileSource>(indexedPage.Previews[0]).Uri);
         CollectionAssert.AreEqual(new[]
@@ -203,8 +232,41 @@ public sealed class ReaderSiteTests
             "exhentai.org/g/42/0123456789/",
             "exhentai.org/s/aaaaaaaaaa/42-1",
             "e-hentai.org/g/42/0123456789/",
+            "e-hentai.org/s/bbbbbbbbbb/42-1",
+            "exhentai.org/s/aaaaaaaaaa/42-1",
             "e-hentai.org/s/bbbbbbbbbb/42-1"
         }, requests);
+    }
+
+    [TestMethod]
+    public async Task CachedExFallbackIsSkippedAfterChangingTheDefaultToPublicWithoutAnExSession()
+    {
+        var hosts = new List<string>();
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            var host = request.RequestUri!.Host;
+            hosts.Add(host);
+            return Task.FromResult(host == "e-hentai.org"
+                ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""<div id="gdt"><a href="/s/aaaaaaaaaa/42-1"></a></div>""")
+                });
+        }));
+        using var client = new EHentaiClient(http, http);
+        var gallery = new Gallery
+        {
+            Gid = 42,
+            GalleryToken = "0123456789",
+            Title = "Gallery",
+            PageCount = 1
+        };
+        client.Configuration.Site = GallerySite.ExHentai;
+        var thumbnail = await client.GetThumbnailAsync(gallery, 0);
+        Assert.AreEqual("exhentai.org", thumbnail.ReaderUri.Host);
+        client.Configuration.Site = GallerySite.EHentai;
+        await Assert.ThrowsExactlyAsync<HttpRequestException>(() => client.GetThumbnailAsync(gallery, 0));
+        CollectionAssert.AreEqual(new[] { "e-hentai.org", "exhentai.org", "e-hentai.org" }, hosts);
     }
 
     [TestMethod]

@@ -29,7 +29,8 @@ public sealed partial class EHentaiClient
     {
         internal readonly SemaphoreSlim Gate = new(1);
         internal readonly Dictionary<GallerySite, Dictionary<int, GalleryThumbnail[]>> Grids = [];
-        internal GallerySite? RoutedSite;
+        // The last successful EH-first route, including an EX fallback for a missing gallery.
+        internal GallerySite? EhFirstRoute;
     }
 
     /// <summary>
@@ -108,18 +109,17 @@ public sealed partial class EHentaiClient
         GallerySite? readerSite = null)
     {
         var index = _galleryIndexes.GetValue(gallery, static _ => new GalleryIndex());
+        var site = readerSite ?? gallery.Site;
         await index.Gate.WaitAsync(token).ConfigureAwait(false);
-        var site = readerSite ?? index.RoutedSite ?? (Configuration.PreferEHentai ? GallerySite.EHentai : gallery.Site);
         try
         {
+            var useFallback = !readerSite.HasValue && CanTryBothSites(site);
+            if (useFallback)
+                site = index.EhFirstRoute ?? GallerySite.EHentai;
             if (!index.Grids.TryGetValue(site, out var grids))
             {
-                var id = new GalleryId(gallery.Gid, gallery.GalleryToken, site);
-                HtmlDocument document;
-                if (readerSite.HasValue)
-                    document = await GetGalleryDocumentAsync(id, false, token).ConfigureAwait(false);
-                else
-                    (id, document) = await GetRoutedGalleryDocumentAsync(gallery.Identifier, false, token).ConfigureAwait(false);
+                var (id, document) = await GetRoutedGalleryDocumentAsync(
+                    new GalleryId(gallery.Gid, gallery.GalleryToken, site), false, useFallback, token).ConfigureAwait(false);
                 site = id.Site;
                 if (!index.Grids.TryGetValue(site, out grids))
                 {
@@ -131,7 +131,7 @@ public sealed partial class EHentaiClient
                 }
             }
             if (!readerSite.HasValue)
-                index.RoutedSite = site;
+                index.EhFirstRoute = useFallback ? site : null;
             var gridSize = grids[0].Length;
             var grid = pageIndex / gridSize;
             var start = grid * gridSize;
@@ -153,8 +153,8 @@ public sealed partial class EHentaiClient
         {
             // A changed account layout can shift every later index. Measure it again on retry.
             _ = index.Grids.Remove(site);
-            if (index.RoutedSite == site)
-                index.RoutedSite = null;
+            if (index.EhFirstRoute == site)
+                index.EhFirstRoute = null;
             throw;
         }
         finally

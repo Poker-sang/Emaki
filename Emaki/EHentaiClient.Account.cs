@@ -80,10 +80,11 @@ public sealed partial class EHentaiClient
     public async Task<SiteSettings> CreateSiteProfileAsync(string name, CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        var existing = await GetSiteSettingsAsync(token).ConfigureAwait(false);
+        var uri = SettingsUri;
+        var existing = ReadSettings(await GetDocumentAsync(uri, token).ConfigureAwait(false));
         var profile = existing.Profiles.FirstOrDefault(p => p.IsSelected) ?? existing.Profiles.First();
         var request = new CreateSiteProfileRequest(name, profile.Id);
-        var document = await PostSiteFormAsync(SettingsUri, request, EmakiJsonSerializerContext.Default.CreateSiteProfileRequest, token)
+        var document = await PostSiteFormAsync(uri, request, EmakiJsonSerializerContext.Default.CreateSiteProfileRequest, token)
             .ConfigureAwait(false);
         var result = ReadSettings(document);
         if (!result.Profiles.Any(p => p.Name == name && existing.Profiles.All(old => old.Id != p.Id)))

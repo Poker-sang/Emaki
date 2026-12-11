@@ -114,10 +114,12 @@ public sealed partial class EHentaiClient
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
         if (fileName.IndexOfAny(['/', '\\', '\r', '\n', '"']) >= 0)
             throw new ArgumentException("Expected a file name without a path.", nameof(fileName));
-        var uploadUri = Site switch
+        var site = Site;
+        var origin = GallerySites.BaseUri(site);
+        var uploadUri = site switch
         {
             GallerySite.EHentai => new Uri("https://upld.e-hentai.org/image_lookup.php"),
-            GallerySite.ExHentai => new Uri(GallerySites.BaseUri(Site), "upld/image_lookup.php"),
+            GallerySite.ExHentai => new Uri(origin, "upld/image_lookup.php"),
             _ => throw new ArgumentOutOfRangeException(nameof(Site))
         };
         var request = new ImageLookupRequest(image, fileName, similar, includeExpunged);
@@ -127,13 +129,13 @@ public sealed partial class EHentaiClient
         if (response.StatusCode is HttpStatusCode.Found or HttpStatusCode.SeeOther)
         {
             if (response.Headers.Location is not { } target || !Uri.TryCreate(uploadUri, target, out var redirect)
-                || !IsSearchPageUri(redirect) || redirect.IdnHost != GallerySites.BaseUri(Site).IdnHost)
+                || !IsSearchPageUri(redirect) || redirect.IdnHost != origin.IdnHost)
                 throw new InvalidDataException("Image lookup returned an invalid redirect.");
             return await SearchPageAsync(redirect, token).ConfigureAwait(false);
         }
         _ = response.EnsureSuccessStatusCode();
         if (response.RequestMessage?.RequestUri is not { } resultUri || !IsSearchPageUri(resultUri)
-            || resultUri.IdnHost != GallerySites.BaseUri(Site).IdnHost)
+            || resultUri.IdnHost != origin.IdnHost)
             throw new InvalidDataException("Image lookup did not return a gallery search page.");
         var document = await ReadSiteDocumentAsync(response, token).ConfigureAwait(false);
         return await ReadSearchPageAsync(document, resultUri, new HashSet<GalleryId>(), token).ConfigureAwait(false);

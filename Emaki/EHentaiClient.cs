@@ -42,12 +42,11 @@ public sealed partial class EHentaiClient : IGetArtworkService, IDownloadHttpCli
         {
             CookieContainer = cookies
         });
-        _imageClient = new HttpClient(new HttpClientHandler
+        _imageClient = new HttpClient(new ImageReferrerHandler(() => Site, new HttpClientHandler
         {
             CookieContainer = cookies
-        });
+        }));
         _ownsClients = true;
-        _imageClient.DefaultRequestHeaders.Referrer = GalleryBaseUri;
     }
 
     /// <summary>
@@ -67,14 +66,7 @@ public sealed partial class EHentaiClient : IGetArtworkService, IDownloadHttpCli
     public EmakiConfiguration Configuration
     {
         get;
-        init
-        {
-            ArgumentNullException.ThrowIfNull(value);
-            var origin = GallerySites.BaseUri(value.Site);
-            field = value;
-            if (_ownsClients)
-                _imageClient.DefaultRequestHeaders.Referrer = origin;
-        }
+        init => field = value ?? throw new ArgumentNullException(nameof(value));
     } = new();
 
     private GallerySite Site => Configuration.Site;
