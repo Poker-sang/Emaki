@@ -14,6 +14,7 @@ namespace Emaki.TagTranslation;
 public sealed class TagDatabaseStore
 {
     private const string ReleaseRoot = "https://raw.githubusercontent.com/EhTagTranslation/DatabaseReleases/master/";
+    private const string ContentsRoot = "https://api.github.com/repos/EhTagTranslation/DatabaseReleases/contents/";
     private const string DatabaseFileName = "db.text.json.gz";
 
     private readonly HttpClient _httpClient;
@@ -64,8 +65,9 @@ public sealed class TagDatabaseStore
                 if (!checkRevision)
                     return current;
 
-                var response = await _httpClient.GetStringAsync(ReleaseRoot + "sha", token).ConfigureAwait(false);
-                revision = response.Trim();
+                using var response = await GetReleaseFileAsync("sha", HttpCompletionOption.ResponseContentRead, token).ConfigureAwait(false);
+                _ = response.EnsureSuccessStatusCode();
+                revision = (await response.Content.ReadAsStringAsync(token).ConfigureAwait(false)).Trim();
                 if (!TagDatabase.IsValidRevision(revision))
                     throw new InvalidDataException("The released database revision is not a Git SHA.");
                 if (revision.Equals(current.Revision, StringComparison.OrdinalIgnoreCase))
@@ -103,8 +105,8 @@ public sealed class TagDatabaseStore
 
     private async Task<TagDatabase> DownloadAsync(string? revision, CancellationToken token)
     {
-        using var response = await _httpClient.GetAsync(
-            ReleaseRoot + DatabaseFileName,
+        using var response = await GetReleaseFileAsync(
+            DatabaseFileName,
             HttpCompletionOption.ResponseHeadersRead,
             token).ConfigureAwait(false);
         _ = response.EnsureSuccessStatusCode();
@@ -139,6 +141,27 @@ public sealed class TagDatabaseStore
         finally
         {
             File.Delete(temporaryPath);
+        }
+    }
+
+    private async Task<HttpResponseMessage> GetReleaseFileAsync(
+        string file,
+        HttpCompletionOption completion,
+        CancellationToken token)
+    {
+        try
+        {
+            return await _httpClient.GetAsync(ReleaseRoot + file, completion, token).ConfigureAwait(false);
+        }
+        catch (HttpRequestException exception) when (exception.HttpRequestError is
+            HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError or HttpRequestError.SecureConnectionError)
+        {
+            token.ThrowIfCancellationRequested();
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"{ContentsRoot}{file}?ref=master");
+            request.Headers.Accept.ParseAdd("application/vnd.github.raw+json");
+            if (_httpClient.DefaultRequestHeaders.UserAgent.Count is 0)
+                request.Headers.UserAgent.ParseAdd("Emaki.TagTranslation");
+            return await _httpClient.SendAsync(request, completion, token).ConfigureAwait(false);
         }
     }
 

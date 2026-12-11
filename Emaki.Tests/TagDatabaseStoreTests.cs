@@ -44,6 +44,52 @@ public sealed class TagDatabaseStoreTests
     }
 
     [TestMethod]
+    [DataRow(HttpRequestError.SecureConnectionError)]
+    [DataRow(HttpRequestError.NameResolutionError)]
+    [DataRow(HttpRequestError.ConnectionError)]
+    public async Task RawConnectionFailuresReadTheSameFilesFromGitHubContents(HttpRequestError error)
+    {
+        var files = new List<string>();
+        var rawRequests = 0;
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            var uri = request.RequestUri!;
+            var file = uri.Segments[^1];
+            if (uri.Host is "raw.githubusercontent.com")
+            {
+                ++rawRequests;
+                Assert.AreEqual(0, request.Headers.Accept.Count);
+                throw new HttpRequestException(error);
+            }
+
+            Assert.AreEqual($"https://api.github.com/repos/EhTagTranslation/DatabaseReleases/contents/{file}?ref=master", uri.AbsoluteUri);
+            Assert.AreEqual("application/vnd.github.raw+json", request.Headers.Accept.ToString());
+            Assert.AreNotEqual(0, request.Headers.UserAgent.Count);
+            files.Add(file);
+            return Task.FromResult(file is "sha" ? Revision(FirstRevision) : Release(FirstRevision, "日语"));
+        }));
+        var store = new TagDatabaseStore(http, _cache.FullName);
+        var first = await store.OpenAsync();
+        Assert.AreEqual("日语", first.Find("language", "japanese")?.TranslatedName);
+        Assert.AreSame(first, await store.UpdateAsync());
+        Assert.AreEqual(2, rawRequests);
+        CollectionAssert.AreEqual(new[] { "db.text.json.gz", "sha" }, files);
+    }
+
+    [TestMethod]
+    public async Task RawHttpErrorsPreserveTheStatusWithoutTryingAnotherHost()
+    {
+        using var http = new HttpClient(new StubHandler((request, _) =>
+        {
+            Assert.AreEqual("raw.githubusercontent.com", request.RequestUri!.Host);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+        }));
+        var store = new TagDatabaseStore(http, _cache.FullName);
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => store.OpenAsync());
+        Assert.AreEqual(HttpStatusCode.Forbidden, error.StatusCode);
+    }
+
+    [TestMethod]
     public async Task ChangedRevisionReplacesTheDiskCacheAfterValidation()
     {
         var downloads = 0;
@@ -156,7 +202,10 @@ public sealed class TagDatabaseStoreTests
                 return Revision(SecondRevision);
             if (++downloads is 1)
                 return Release(FirstRevision, "日语");
+            if (request.RequestUri.Host is "raw.githubusercontent.com")
+                throw new HttpRequestException(HttpRequestError.SecureConnectionError);
 
+            Assert.AreEqual("api.github.com", request.RequestUri.Host);
             started.SetResult();
             await Task.Delay(Timeout.Infinite, token);
             throw new AssertFailedException("Expected the download to be canceled.");
