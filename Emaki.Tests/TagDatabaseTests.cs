@@ -12,6 +12,8 @@ namespace Emaki.Tests;
 [TestClass]
 public sealed class TagDatabaseTests
 {
+    private const string Revision = "0123456789abcdef0123456789abcdef01234567";
+
     private const string Namespaces =
         """
         [
@@ -75,7 +77,12 @@ public sealed class TagDatabaseTests
     [DataRow("""[{"namespace":"artist","data":{"sample":null}}]""")]
     [DataRow("""[{"namespace":"artist","data":{"sample":{"name":" "}}}]""")]
     [DataRow("""[{"namespace":"artist","data":{"sample":{"name":"甲"},"Sample":{"name":"乙"}}}]""")]
-    [DataRow("""[{"namespace":"artist","data":{}},{"namespace":"ARTIST","data":{}}]""")]
+    [DataRow("""
+        [
+          {"namespace":"artist","data":{"first":{"name":"甲"}}},
+          {"namespace":"ARTIST","data":{"second":{"name":"乙"}}}
+        ]
+        """)]
     public async Task RejectsIncompleteOrAmbiguousTables(string namespaces)
     {
         using var stream = OpenDocument(namespaces);
@@ -85,11 +92,18 @@ public sealed class TagDatabaseTests
     [TestMethod]
     [DataRow("{")]
     [DataRow("null")]
-    [DataRow("""{"version":8,"data":[]}""")]
-    [DataRow("""{"version":7,"head":{"sha":"unversioned"},"data":[]}""")]
-    public async Task RejectsMalformedOrUnsupportedReleases(string json)
+    public async Task RejectsMalformedDocuments(string json)
     {
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => TagDatabase.LoadAsync(stream));
+    }
+
+    [TestMethod]
+    [DataRow(8, Revision)]
+    [DataRow(7, "unversioned")]
+    public async Task RejectsUnsupportedReleases(int version, string revision)
+    {
+        using var stream = OpenDocument(Namespaces, version, revision);
         await Assert.ThrowsExactlyAsync<InvalidDataException>(() => TagDatabase.LoadAsync(stream));
     }
 
@@ -102,13 +116,13 @@ public sealed class TagDatabaseTests
         Assert.AreEqual(0L, stream.Position);
     }
 
-    private static MemoryStream OpenDocument(string namespaces)
+    private static MemoryStream OpenDocument(string namespaces, int version = 7, string revision = Revision)
     {
         var json =
             $$$"""
             {
-                "version": 7,
-                "head": {"sha":"0123456789abcdef0123456789abcdef01234567"},
+                "version": {{{version}}},
+                "head": {"sha":"{{{revision}}}"},
                 "data": {{{namespaces}}}
             }
             """;

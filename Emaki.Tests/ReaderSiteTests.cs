@@ -63,17 +63,27 @@ public sealed class ReaderSiteTests
     [TestMethod]
     public void AbsoluteGalleryLinksChooseTheirOwnSiteAndCompactIdsUseTheDefault()
     {
-        var ex = new GalleryId(42, "0123456789", GallerySite.ExHentai);
-        Assert.AreEqual(ex, GalleryId.Parse("http://exhentai.org/g/42/0123456789/?p=1"));
-        Assert.AreEqual(ex, GalleryId.Parse("42/0123456789", GallerySite.ExHentai));
-        Assert.AreEqual("42/0123456789", ex.ToString());
-        Assert.AreEqual(new Uri("https://exhentai.org/g/42/0123456789/"), ex.WebsiteUri);
-        Assert.AreNotEqual(ex, GalleryId.Parse(ex.ToString()));
-        Assert.AreEqual(GallerySite.EHentai, GalleryId.Parse("https://e-hentai.org/g/42/0123456789/", GallerySite.ExHentai).Site);
-        Assert.IsFalse(GalleryId.TryParse("https://exhentai.org.example/g/42/0123456789/", out _));
-        Assert.IsFalse(GalleryId.TryParse("https://name@exhentai.org/g/42/0123456789/", out _));
-        Assert.IsFalse(GalleryId.TryParse("https://exhentai.org:444/g/42/0123456789/", out _));
+        var ex = new GalleryId(42, "abcdef0123", GallerySite.ExHentai);
+        var eh = new GalleryId(42, "abcdef0123", GallerySite.EHentai);
+        Assert.AreEqual(ex, GalleryId.Parse("http://exhentai.org/g/42/abcdef0123"));
+        Assert.AreEqual(ex, GalleryId.Parse("42/ABCDEF0123", GallerySite.ExHentai));
+        Assert.AreEqual("42/abcdef0123", ex.ToString());
+        Assert.AreEqual(new Uri("https://exhentai.org/g/42/abcdef0123/"), ex.WebsiteUri);
+        Assert.AreNotEqual(ex, eh);
+        Assert.AreEqual(eh, GalleryId.Parse(ex.ToString()));
+        Assert.AreEqual(eh, GalleryId.Parse("https://e-hentai.org/g/42/abcdef0123/?p=1#section", GallerySite.ExHentai));
     }
+
+    [TestMethod]
+    [DataRow("42")]
+    [DataRow("42/abcdef0123/other")]
+    [DataRow("0/abcdef0123")]
+    [DataRow("42/bad")]
+    [DataRow("https://exhentai.org.example/g/42/abcdef0123/")]
+    [DataRow("https://name@e-hentai.org/g/42/abcdef0123/")]
+    [DataRow("https://exhentai.org:444/g/42/abcdef0123/")]
+    public void MalformedGalleryIdentifiersAreRejected(string value) =>
+        Assert.IsFalse(GalleryId.TryParse(value, out _));
 
     [TestMethod]
     public void GalleryHistoryRestoresTheSiteForVersionsArtistsAndUploaders()

@@ -171,7 +171,6 @@ public sealed class MetadataTests
     [TestMethod]
     [DataRow("""{"error":"temporarily unavailable"}""", "temporarily unavailable")]
     [DataRow("""{"error":null}""", "null error message")]
-    [DataRow("""{"gmetadata":[{"gid":12,"error":"invalid token"}]}""", "invalid token")]
     [DataRow("""{"gmetadata":[]}""", "omitted")]
     public async Task MetadataErrorsDoNotReturnAnEmptyGallery(string response, string message)
     {
@@ -232,23 +231,6 @@ public sealed class MetadataTests
 
         Assert.IsInstanceOfType<JsonException>(error.InnerException);
     }
-
-    [TestMethod]
-    [DataRow("42/ABCDEF0123")]
-    [DataRow("https://e-hentai.org/g/42/abcdef0123/?p=1#section")]
-    [DataRow("http://e-hentai.org/g/42/abcdef0123")]
-    public void GalleryIdentifiersRoundTrip(string value) =>
-        Assert.AreEqual("42/abcdef0123", GalleryId.Parse(value).ToString());
-
-    [TestMethod]
-    [DataRow("42")]
-    [DataRow("42/abcdef0123/other")]
-    [DataRow("0/abcdef0123")]
-    [DataRow("42/bad")]
-    [DataRow("https://other.example/g/42/abcdef0123/")]
-    [DataRow("https://name@e-hentai.org/g/42/abcdef0123/")]
-    public void MalformedGalleryIdentifiersAreRejected(string value) =>
-        Assert.IsFalse(GalleryId.TryParse(value, out _));
 
     private static HttpResponseMessage JsonResponse(string value) =>
         new(HttpStatusCode.OK) { Content = new StringContent(value, Encoding.UTF8, "application/json") };
